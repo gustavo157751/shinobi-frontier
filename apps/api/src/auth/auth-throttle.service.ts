@@ -22,6 +22,12 @@ export const VERIFY_ATTEMPT_LIMIT = 10;
 export const VERIFY_ATTEMPT_WINDOW_MS = 60_000;
 export const RESEND_ATTEMPT_LIMIT = 3;
 export const RESEND_ATTEMPT_WINDOW_MS = 60_000;
+export const PASSWORD_CHANGE_ATTEMPT_LIMIT = 5;
+export const PASSWORD_CHANGE_ATTEMPT_WINDOW_MS = 60_000;
+export const RESET_REQUEST_ATTEMPT_LIMIT = 3;
+export const RESET_REQUEST_ATTEMPT_WINDOW_MS = 60_000;
+export const RESET_CONFIRM_ATTEMPT_LIMIT = 5;
+export const RESET_CONFIRM_ATTEMPT_WINDOW_MS = 60_000;
 
 /** Limite de chaves guardadas em memória, para um cliente não inflar o mapa sem fim. */
 const MAX_TRACKED_KEYS = 10_000;
@@ -31,13 +37,19 @@ export interface ThrottleCheck {
   retryAfterSeconds: number;
 }
 
-export function authThrottleKey(kind: 'login' | 'register' | 'verify' | 'resend', ip: string, email?: string): string {
+export function authThrottleKey(kind: 'login' | 'register' | 'verify' | 'resend' | 'password-change' | 'reset-request' | 'reset-confirm', ip: string, email?: string): string {
   const safeIp = (ip || 'unknown').trim() || 'unknown';
   if (kind === 'register') return `register:${safeIp}`;
   if (kind === 'verify') return `verify:${safeIp}`;
+  if (kind === 'password-change') return `password-change:${safeIp}`;
+  if (kind === 'reset-confirm') return `reset-confirm:${safeIp}`;
   if (kind === 'resend') {
     const safeEmail = (email ?? '').trim().toLowerCase() || 'unknown';
     return `resend:${safeIp}:${safeEmail}`;
+  }
+  if (kind === 'reset-request') {
+    const safeEmail = (email ?? '').trim().toLowerCase() || 'unknown';
+    return `reset-request:${safeIp}:${safeEmail}`;
   }
   const safeEmail = (email ?? '').trim().toLowerCase() || 'unknown';
   return `login:${safeIp}:${safeEmail}`;
