@@ -107,9 +107,21 @@ O CI agora sobe PostgreSQL e Redis efêmeros, aplica a migração inicial e exec
 
 Nunca confiar ao cliente cálculo de dano, resultado de combate, moedas ou recompensas. Troque os segredos locais antes de qualquer ambiente compartilhado; não publique `.env`. Personagens, arte, textos e código devem ser originais, sem copiar assets ou conteúdo protegido de terceiros.
 
+## Verificação de e-mail
+
+O registro cria a conta sem sessão: o e-mail precisa ser confirmado antes de entrar. O fluxo:
+
+- `POST /auth/register` cria a conta e o personagem, gera um token de verificação e envia o link. Não devolve sessão nem cookie.
+- `POST /auth/verify` recebe `{ "token": "<64 caracteres hex>" }` e preenche `emailVerifiedAt`. O token vale 24 h, é de uso único e só existe no banco como hash SHA-256 (tabela `EmailVerificationToken`, migração `20261204000000_email_verification`). Não cria sessão: depois de confirmar, é preciso entrar com e-mail e senha.
+- `POST /auth/verify/resend` reenvia o link. Responde sucesso sempre, mesmo para e-mail inexistente ou já verificado, para não revelar se a conta existe. Limitado a 3 tentativas por minuto por IP + e-mail no guard e a 1 reenvio por minuto por e-mail no serviço.
+- `POST /auth/login` recusa com 403 (`Confirme seu e-mail antes de entrar no mundo.`) enquanto o e-mail não estiver confirmado, sem atualizar `lastLoginAt`. O `JwtAuthGuard` também exige `emailVerifiedAt`, então rotas protegidas e o gateway `/game` ficam bloqueados para contas não confirmadas — inclusive sessões emitidas antes desta mudança, que expiram em até 2 h.
+- O reenvio e a confirmação têm rate limiting (10 tentativas por minuto por IP na confirmação). A confirmação registra o evento `EMAIL_VERIFIED` na auditoria.
+
+O envio está desacoplado: `EmailVerificationService` depende da interface `VerificationMailer` (`apps/api/src/auth/mailer.ts`). O projeto ainda não tem provedor de e-mail — o remetente padrão (`LogVerificationMailer`) só registra o link no log em desenvolvimento (`NODE_ENV` diferente de `production`) para testar o fluxo sem provedor, e em produção registra apenas um erro. Para enviar de verdade, implemente `VerificationMailer` com SMTP/SES e troque o provider em `AuthModule`; o link usa `WEB_ORIGIN` (`/verify-email?token=...`).
+
 ## Contas e dados
 - O e-mail é o identificador de login, normalizado com espaços removidos e letras minúsculas; o nome do personagem continua sendo um dado de jogo independente.
 - Senhas são armazenadas somente como hash bcrypt. As respostas de autenticação retornam apenas os campos públicos da conta, nunca o e-mail ou hash.
 - `SUSPENDED` e `DELETED` impedem autenticação. A remoção de conta deve ser lógica (`status = DELETED`, `deletedAt` preenchido) para preservar relações de jogo e auditoria; não há endpoint de suspensão/exclusão nesta fatia.
-- A verificação de e-mail fica pendente (`emailVerifiedAt = null`) até existir um fluxo de envio e confirmação. Eventos `REGISTERED` e `LOGIN_SUCCEEDED` formam uma trilha mínima sem armazenar credenciais.
+- Eventos `REGISTERED`, `LOGIN_SUCCEEDED`, `LOGIN_FAILED` e `EMAIL_VERIFIED` formam a trilha de auditoria, sem armazenar credenciais.
 - A migração `20261111000000_initial_accounts_gameplay` cria o schema completo em um banco vazio. Se um ambiente já tiver tabelas criadas por `db push`, faça o baseline da migração antes de aplicar; não execute essa migração inicial diretamente sobre tabelas existentes.

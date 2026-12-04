@@ -5,7 +5,9 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { AuthThrottleGuard } from './auth-throttle.guard';
 import { AuthThrottleService } from './auth-throttle.service';
+import { EmailVerificationService } from './email-verification.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
+import { LogVerificationMailer, VERIFICATION_MAILER } from './mailer';
 import { TrustedFrontendGuard } from './trusted-frontend.guard';
 import { JWT_ALGORITHM, resolveJwtSecret } from './jwt-secret';
 
@@ -27,7 +29,15 @@ import { JWT_ALGORITHM, resolveJwtSecret } from './jwt-secret';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthThrottleService, AuthThrottleGuard, JwtAuthGuard, TrustedFrontendGuard],
-  exports: [AuthService, AuthThrottleService, JwtModule, JwtAuthGuard, TrustedFrontendGuard],
+  providers: [
+    AuthService,
+    AuthThrottleService,
+    AuthThrottleGuard,
+    EmailVerificationService,
+    { provide: VERIFICATION_MAILER, useClass: LogVerificationMailer },
+    JwtAuthGuard,
+    TrustedFrontendGuard,
+  ],
+  exports: [AuthService, AuthThrottleService, EmailVerificationService, JwtModule, JwtAuthGuard, TrustedFrontendGuard],
 })
 export class AuthModule {}

@@ -29,6 +29,7 @@ export default function App() {
   const [name, setName] = useState('');
   const [path, setPath] = useState('SHADOW_BLADE');
   const [mode, setMode] = useState<'register' | 'login'>('register');
+  const [verificationPending, setVerificationPending] = useState(false);
   const [view, setView] = useState<'village' | 'combat' | 'team' | 'missions' | 'inventory' | 'crafting' | 'talents'>('village');
   const [battle, setBattle] = useState<Battle | null>(null);
   const [message, setMessage] = useState('');
@@ -39,6 +40,28 @@ export default function App() {
     localStorage.removeItem('sf_token');
     localStorage.removeItem('sf_character');
     let cancelled = false;
+
+    // Link de confirmação de e-mail (?token=...): confirma e volta ao login.
+    const token = new URLSearchParams(window.location.search).get('token');
+    if (token) {
+      window.history.replaceState({}, '', window.location.pathname);
+      fetch(api + '/auth/verify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        credentials: 'include', body: JSON.stringify({ token }),
+      })
+        .then(async (response) => {
+          if (!cancelled) {
+            setMode('login');
+            setVerificationPending(!response.ok);
+            setMessage(response.ok
+              ? 'E-mail confirmado! Entre com sua senha.'
+              : 'Link de verificação inválido ou expirado. Peça um novo link abaixo.');
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setMessage('Não foi possível confirmar o e-mail. Tente novamente.');
+        });
+    }
 
     fetch(api + '/auth/me', { credentials: 'include' })
       .then(async (response) => {
@@ -69,7 +92,21 @@ export default function App() {
         body: JSON.stringify(mode === 'register' ? { email, password, characterName: name, path } : { email, password }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Falha na autentica+º+úo.');
+      if (!response.ok) {
+        // 403 no login = e-mail ainda não confirmado: oferece o reenvio.
+        if (mode === 'login' && response.status === 403) {
+          setVerificationPending(true);
+          throw new Error('Confirme seu e-mail antes de entrar. Não recebeu o link? Peça um novo abaixo.');
+        }
+        throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Falha na autenticação.');
+      }
+      // O registro não cria sessão: a conta só entra depois de confirmar o e-mail.
+      if (mode === 'register') {
+        setVerificationPending(true);
+        setPassword('');
+        setMessage('Conta criada! Enviamos um link de confirmação para o seu e-mail.');
+        return;
+      }
       saveSession(data.character);
       setPassword('');
       setMessage('');
@@ -77,6 +114,20 @@ export default function App() {
       setMessage(error instanceof TypeError
         ? 'N+úo foi poss+¡vel alcan+ºar a API. Confira se o servidor est+í online e se VITE_API_URL est+í correto.'
         : error instanceof Error ? error.message : 'Erro de conex+úo.');
+    }
+  }
+
+  async function resendVerification() {
+    setMessage('Enviando...');
+    try {
+      const response = await fetch(api + '/auth/verify/resend', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        credentials: 'include', body: JSON.stringify({ email }),
+      });
+      if (!response.ok) throw new Error('Não foi possível reenviar. Tente novamente em instantes.');
+      setMessage('Se o e-mail estiver cadastrado e ainda não confirmado, um novo link foi enviado.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Erro de conexão.');
     }
   }
 
@@ -155,7 +206,7 @@ export default function App() {
   if (authChecking) return <main className="auth"><section className="formside"><small>SHINOBI FRONTIER</small><h2>Conectando ao mundo</h2><p className="muted">Verificando a sess+úo e carregando seu personagem...</p></section></main>;
 
   if (!authenticated || !character) {
-    return <main className="auth"><section className="art"><div className="seal">SF</div><small>UM NOVO MUNDO SHINOBI</small><h1>Forje seu<br/><em>destino.</em></h1><p>Re+¦na aliados. Domine t+®cnicas. Escreva sua lenda.</p><b className="kanji">Õ+ì</b></section><section className="formside"><small>SHINOBI FRONTIER -À API DO JOGO</small><h2>{mode === 'register' ? 'Crie sua jornada' : 'Bem-vindo de volta'}</h2><p className="muted">Acesse o mundo e comece sua evolu+º+úo.</p><form onSubmit={submit}><label>E-mail<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email"/></label><label>Senha<input type="password" minLength={10} value={password} onChange={(event) => setPassword(event.target.value)} required autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder="M+¡nimo de 10 caracteres"/></label>{mode === 'register' && <><label>Nome do personagem<input value={name} onChange={(event) => setName(event.target.value)} minLength={3} maxLength={18} required autoComplete="nickname"/></label><label>Caminho shinobi<select value={path} onChange={(event) => setPath(event.target.value)}>{paths.map((item) => <option value={item[0]} key={item[0]}>{item[1]}</option>)}</select></label></>}<button>{mode === 'register' ? 'CRIAR CONTA' : 'ENTRAR NO MUNDO'}</button></form>{message && <p className="message">{message}</p>}<p className="switch">{mode === 'register' ? 'J+í possui conta?' : 'Novo por aqui?'} <a onClick={() => setMode(mode === 'register' ? 'login' : 'register')}>{mode === 'register' ? 'Entrar' : 'Criar conta'}</a></p><small className="foot">Uma aventura original -À Shinobi Frontier</small></section></main>;
+    return <main className="auth"><section className="art"><div className="seal">SF</div><small>UM NOVO MUNDO SHINOBI</small><h1>Forje seu<br/><em>destino.</em></h1><p>Re+¦na aliados. Domine t+®cnicas. Escreva sua lenda.</p><b className="kanji">Õ+ì</b></section><section className="formside"><small>SHINOBI FRONTIER -À API DO JOGO</small><h2>{mode === 'register' ? 'Crie sua jornada' : 'Bem-vindo de volta'}</h2><p className="muted">Acesse o mundo e comece sua evolu+º+úo.</p><form onSubmit={submit}><label>E-mail<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email"/></label><label>Senha<input type="password" minLength={10} value={password} onChange={(event) => setPassword(event.target.value)} required autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder="M+¡nimo de 10 caracteres"/></label>{mode === 'register' && <><label>Nome do personagem<input value={name} onChange={(event) => setName(event.target.value)} minLength={3} maxLength={18} required autoComplete="nickname"/></label><label>Caminho shinobi<select value={path} onChange={(event) => setPath(event.target.value)}>{paths.map((item) => <option value={item[0]} key={item[0]}>{item[1]}</option>)}</select></label></>}<button>{mode === 'register' ? 'CRIAR CONTA' : 'ENTRAR NO MUNDO'}</button></form>{message && <p className="message">{message}</p>}{verificationPending && <p className="switch">Não recebeu o link? <a onClick={() => void resendVerification()}>Reenviar e-mail de confirmação</a></p>}<p className="switch">{mode === 'register' ? 'J+í possui conta?' : 'Novo por aqui?'} <a onClick={() => { setVerificationPending(false); setMode(mode === 'register' ? 'login' : 'register'); }}>{mode === 'register' ? 'Entrar' : 'Criar conta'}</a></p><small className="foot">Uma aventura original -À Shinobi Frontier</small></section></main>;
   }
 
   return <div className="shell"><header><b><i>SF</i> SHINOBI FRONTIER</b><span className={presence.connected ? 'presence connected' : 'presence'}><b>ÔùÅ</b> {presence.connected ? (presence.online === null ? 'SINCRONIZANDO MUNDO' : presence.online + ' SHINOBI ONLINE') : 'MUNDO OFFLINE'} <button onClick={() => void logout()}>SAIR</button></span></header><div className="layout"><nav><small>MUNDO</small><button className={view === 'village' ? 'nav-link active' : 'nav-link'} onClick={() => setView('village')}><Shield/> Vila Central</button><button className="nav-link" onClick={openCombat}><Swords/> Combate</button><button className={view === 'missions' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('missions'); setMessage(''); }}><ScrollText/> Miss+Áes</button><button className={view === 'team' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('team'); setMessage(''); }}><Users/> Equipe</button><button className={view === 'inventory' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('inventory'); setMessage(''); }}><Backpack/> Invent+írio</button><button className={view === 'crafting' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('crafting'); setMessage(''); }}><Anvil/> Oficina</button><button className={view === 'talents' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('talents'); setMessage(''); }}><Brain/> Talentos</button><footer>CAP+ìTULO 01<br/><b>O DESPERTAR</b></footer></nav><main>

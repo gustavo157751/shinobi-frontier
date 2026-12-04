@@ -33,6 +33,7 @@ model User {
   updatedAt       DateTime            @updatedAt
   characters      Character[]
   auditEvents     AccountAuditEvent[]
+  verificationTokens EmailVerificationToken[]
 
   @@index([status, createdAt])
 }
@@ -46,6 +47,18 @@ model AccountAuditEvent {
 
   @@index([userId, createdAt])
   @@index([event, createdAt])
+}
+
+model EmailVerificationToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique @db.VarChar(64)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
 }
 
 model Character {
