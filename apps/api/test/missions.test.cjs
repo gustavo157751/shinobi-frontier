@@ -279,6 +279,61 @@ test('accepting is rejected for unknown, active, completed, locked and unafforda
   assert.equal(state.battles.length, 0, 'nenhuma batalha pode nascer de um aceite inválido');
 });
 
+test('a race that slips past the active check fails with 409 and opens no second battle', async () => {
+  // Simula a corrida da issue #22: a leitura (findFirst) usa um snapshot
+  // anterior ao commit da outra requisição e não vê a batalha ativa, mas o
+  // índice único parcial barra o create com P2002 — como o Postgres real.
+  // No mock não há rollback de verdade (a transação real desfaz o upsert e
+  // o gasto de energia da tentativa perdedora; isso é coberto pelo teste de
+  // integração com Postgres).
+  state.battles.push({ id: 'battle-1', status: 'ACTIVE', state: {} });
+  prisma.combatBattle.findFirst = async () => null;
+  prisma.combatBattle.create = async () => {
+    const error = new Error('Unique constraint failed on the fields: (`characterId`)');
+    error.code = 'P2002';
+    throw error;
+  };
+
+  await assert.rejects(
+    service.accept('user-1', 'TRAIL_OF_ASHES'),
+    (error) => {
+      assert.equal(error.getStatus?.(), 409);
+      assert.match(error.message, /já tem um confronto ativo/);
+      return true;
+    },
+  );
+  assert.equal(state.battles.length, 1, 'a segunda batalha não pode existir');
+});
+
+test('a serialization failure while opening a battle is also a 409, not a 500', async () => {
+  // A outra face da mesma corrida: em Serializable, as duas tentativas
+  // atualizam a mesma linha de Character e o Postgres aborta a segunda com
+  // P2034 antes mesmo do create da batalha.
+  prisma.combatBattle.findFirst = async () => null;
+  prisma.combatBattle.create = async () => {
+    const error = new Error('Transaction failed due to a write conflict or a deadlock');
+    error.code = 'P2034';
+    throw error;
+  };
+
+  await assert.rejects(
+    service.accept('user-1', 'TRAIL_OF_ASHES'),
+    (error) => {
+      assert.equal(error.getStatus?.(), 409);
+      assert.match(error.message, /ao mesmo tempo/);
+      return true;
+    },
+  );
+});
+
+test('a failure other than the unique index or serialization is not disguised as a conflict', async () => {
+  prisma.combatBattle.findFirst = async () => null;
+  prisma.combatBattle.create = async () => {
+    throw new Error('banco indisponível');
+  };
+  await assert.rejects(service.accept('user-1', 'TRAIL_OF_ASHES'), /banco indisponível/);
+});
+
 test('completing a mission credits the reward exactly once', async () => {
   state.missions.set('TRAIL_OF_ASHES', { id: 'm1', characterId: 'character-1', missionCode: 'TRAIL_OF_ASHES', status: 'ACTIVE' });
   const mission = findMission('TRAIL_OF_ASHES');

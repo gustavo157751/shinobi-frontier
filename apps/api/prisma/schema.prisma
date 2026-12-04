@@ -171,4 +171,9 @@ model CombatBattle {
   character   Character @relation(fields: [characterId], references: [id], onDelete: Cascade)
 
   @@index([characterId, status])
+  // Índice único parcial (Postgres) em (characterId) WHERE status = 'ACTIVE':
+  // o Prisma não expressa índices parciais, por isso ele vive na migration
+  // 20261204000002_single_active_combat. É ele — e não só o findFirst em
+  // código — que garante um só confronto ativo por personagem. Encerrar a
+  // batalha (VICTORY/DEFEAT) tira a linha do índice e libera o próximo combate.
 }

@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { loadFormationBonus } from '../roster/team-bonus';
 import { talentBonuses, mergeBonuses } from '../talents/talent-bonus';
 import { BattleState, buildBattleState, NO_TEAM, presentBattle } from './battle-state';
+import { mapActiveCombatConflict } from './single-active-combat';
 
 type CombatAction = 'strike' | 'technique' | 'guard';
 
@@ -92,7 +93,7 @@ export class CombatService {
       });
 
       return { battle: presentBattle(battle), character: updatedCharacter };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(mapActiveCombatConflict);
   }
 
   async act(userId: string, action: CombatAction) {
