@@ -65,3 +65,7 @@ A tela permite selecionar protagonistas e ninjas já recrutados, consultar níve
 - `tests/items.test.js`: regressão de migração, ações de inventário e estatísticas de equipamento.
 
 Não entram backend, dependências novas, arquivos de referência oficiais ou substituição das regras da formação 3×3; o manifesto do site continua declarando apenas a página SPA `/`.
+
+## Extensão — composição do hub mais próxima do HUD de Naruto Online
+
+Ajustar a composição desktop do hub para aproximar a hierarquia observada nas referências registradas em `LAYOUT_RESEARCH_NOTES.md`: perfil/nível no alto à esquerda, área de exploração visível ao centro, mapa/objetivo na coluna direita, comunicado e equipe na base à esquerda e atalhos de sistemas agrupados num dock inferior direito. O cenário e a marca continuam originais. No mobile, manter barra compacta de recursos, atalhos acessíveis no alto e navegação fixa inferior, com leitura dos painéis sem sobreposição. Implementação exclusivamente em CSS/layout, preservando handlers reais, demais telas, mecânicas e save.

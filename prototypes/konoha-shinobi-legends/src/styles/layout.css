@@ -786,3 +786,23 @@
     padding: 4px 2px;
   }
 }
+
+/* No hub desktop, a ficha do jogador acompanha a área de exploração à esquerda. */
+@media (min-width: 861px) {
+  .app.is-village-hub:not(.is-onboarding) .topbar__actions .profile-chip {
+    position: absolute;
+    top: 80px;
+    left: 20px;
+    min-width: 174px;
+    border-color: rgba(238, 195, 110, 0.58);
+    border-radius: 4px;
+    background: linear-gradient(145deg, rgba(53, 39, 29, 0.96), rgba(17, 16, 15, 0.94));
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38), inset 0 1px rgba(255, 241, 205, 0.12);
+  }
+}
+
+@media (min-width: 861px) and (max-width: 1080px) {
+  .app.is-village-hub:not(.is-onboarding) .topbar__actions .profile-chip__info {
+    display: grid;
+  }
+}

@@ -67,6 +67,9 @@
 - [x] Mantenha os dados do HUD sincronizados com o save atual e conecte cada botão a uma tela/ação existente; o briefing mostrado no painel abre a missão correta, e elementos puramente decorativos são identificados como tal.
 - [x] Reflow para telas pequenas sem rolagem horizontal nem sobreposição de controles; a navegação inferior e os painéis continuam legíveis, operáveis por toque e teclado, e respeitam `prefers-reduced-motion`.
 - [x] Use cenário original ou assets já presentes; não copie a captura, logotipo, personagens desenhados ou arquivos oficiais do Naruto Online.
+- [x] Reposicionar no desktop perfil, nível e servidor no alto à esquerda; manter o cenário aberto ao centro, mapa/objetivo à direita e agrupar os atalhos funcionais num dock inferior direito, sem sobreposições.
+- [x] Em larguras de tablet, manter legíveis os dados do perfil; em telas menores, preservar o layout compacto existente e controles alcançáveis, sem alterar ações ou identidade visual.
+- [x] Validar o ajuste sem mudanças em dados, combate ou persistência; testes e build do commit-fonte concluídos.
 
 ## 11. Tela de equipes baseada na referência enviada
 - [x] Pesquisar a organização da tela de formação do Naruto Online e usar as imagens de referência anexadas para orientar a composição, sem embutir capturas ou copiar código, logos, ícones, sprites ou outros assets oficiais.

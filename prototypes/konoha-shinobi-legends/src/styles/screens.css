@@ -4996,3 +4996,70 @@
     animation-iteration-count: 1 !important;
   }
 }
+
+/* HUD desktop: missão à direita e acessos aos sistemas agrupados junto à base. */
+@media (min-width: 861px) {
+  .app.is-village-hub .village-hub__location {
+    top: 136px;
+    left: 24px;
+  }
+
+  .app.is-village-hub .village-hub__shortcuts {
+    top: auto;
+    right: 18px;
+    bottom: 96px;
+    left: auto;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    width: min(316px, calc(100% - 36px));
+    overflow: visible;
+    padding: 6px;
+    border: 1px solid rgba(238, 195, 110, 0.42);
+    border-radius: 4px;
+    background: linear-gradient(145deg, rgba(37, 29, 23, 0.93), rgba(13, 14, 13, 0.96));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px rgba(255, 241, 205, 0.08);
+    backdrop-filter: blur(8px);
+  }
+
+  .app.is-village-hub .hub-shortcut {
+    min-width: 0;
+    min-height: 58px;
+    align-content: center;
+    padding: 4px 3px;
+    border-color: rgba(238, 195, 110, 0.25);
+    background: linear-gradient(180deg, rgba(73, 52, 34, 0.8), rgba(25, 22, 19, 0.9));
+  }
+
+  .app.is-village-hub .hub-shortcut:hover {
+    transform: translateY(-2px);
+    border-color: rgba(247, 217, 118, 0.8);
+  }
+
+  .app.is-village-hub .village-hub__sidebar {
+    top: 96px;
+    right: 18px;
+    bottom: 236px;
+    grid-template-rows: minmax(148px, 0.72fr) minmax(190px, 1fr);
+    width: min(316px, 28vw);
+  }
+}
+
+@media (min-width: 861px) and (max-height: 760px) {
+  .app.is-village-hub .village-hub__sidebar {
+    bottom: 226px;
+  }
+
+  .app.is-village-hub .hub-panel {
+    padding: 9px;
+  }
+
+  .app.is-village-hub .hub-map__chart {
+    min-height: 54px;
+  }
+
+  .app.is-village-hub .hub-quest__objective {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+}
