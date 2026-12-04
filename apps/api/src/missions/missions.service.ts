@@ -27,6 +27,7 @@ export class MissionsService {
   async overview(userId: string) {
     const found = await this.prisma.character.findFirst({ where: { userId } });
     if (!found) throw new NotFoundException('Personagem não encontrado.');
+
     const character = await refreshEnergy(this.prisma, found);
 
     const [records, activeBattle] = await Promise.all([
@@ -38,6 +39,7 @@ export class MissionsService {
     ]);
 
     const stored = new Map(records.map((record) => [record.missionCode, record.status]));
+
     const activeMission = this.missionCodeOf(activeBattle?.state);
 
     return {
@@ -53,17 +55,20 @@ export class MissionsService {
 
   async accept(userId: string, missionCode: string) {
     const mission = findMission(missionCode);
+
     if (!mission) throw new BadRequestException('Missão desconhecida.');
 
     return this.prisma.$transaction(async (tx) => {
       const found = await tx.character.findFirst({ where: { userId } });
       if (!found) throw new NotFoundException('Personagem não encontrado.');
+
       const character = await refreshEnergy(tx, found);
 
       const active = await tx.combatBattle.findFirst({
         where: { characterId: character.id, status: 'ACTIVE' },
         orderBy: { createdAt: 'desc' },
       });
+
       if (active) {
         throw new ConflictException('Você já tem um confronto ativo. Termine-o antes de aceitar outra missão.');
       }
@@ -73,14 +78,17 @@ export class MissionsService {
           characterId_missionCode: { characterId: character.id, missionCode: mission.code },
         },
       });
+
       if (record?.status === 'COMPLETED') {
         throw new ConflictException(`A missão ${mission.name} já foi concluída.`);
       }
+
       if (character.level < mission.requiredLevel) {
         throw new BadRequestException(
           `Você precisa do nível ${mission.requiredLevel} para aceitar ${mission.name}.`,
         );
       }
+
       if (character.energy < mission.energyCost) {
         throw new BadRequestException(
           `Faltam pontos de energia: ${mission.name} custa ${mission.energyCost} e você tem ${character.energy}.`,
@@ -88,8 +96,11 @@ export class MissionsService {
       }
 
       const formation = await loadFormationBonus(tx, character.id);
+
       const learnedTalents = await tx.characterTalent.findMany({ where: { characterId: character.id } });
+
       const team = mergeBonuses(formation, talentBonuses(learnedTalents.map((row) => row.talentCode)));
+
       const state = buildBattleState({
         character,
         team,
@@ -106,13 +117,32 @@ export class MissionsService {
         create: { characterId: character.id, missionCode: mission.code, status: 'ACTIVE' },
       });
 
-      const updated = await tx.character.update({
-        where: { id: character.id },
-        data: {
-          energy: character.energy - mission.energyCost,
-          energyUpdatedAt: new Date(),
+      // Gasto atômico: só debita se a energia ainda for suficiente e a linha
+      // não tiver mudado desde a regeneração acima. A atribuição absoluta
+      // anterior (`energy - cost`) permitia que dois aceites simultâneos
+      // cobrassem uma vez e criassem duas batalhas, e que um refreshEnergy
+      // concorrente ressuscitasse o gasto (issue #21).
+      const spentAt = new Date();
+      const spent = await tx.character.updateMany({
+        where: {
+          id: character.id,
+          energy: { gte: mission.energyCost },
+          energyUpdatedAt: character.energyUpdatedAt,
         },
+        data: { energy: { decrement: mission.energyCost }, energyUpdatedAt: spentAt },
       });
+
+      if (spent.count === 0) {
+        throw new BadRequestException(
+          `Faltam pontos de energia: ${mission.name} custa ${mission.energyCost} e você tem ${character.energy}.`,
+        );
+      }
+
+      const updated = {
+        ...character,
+        energy: character.energy - mission.energyCost,
+        energyUpdatedAt: spentAt,
+      };
 
       const battle = await tx.combatBattle.create({
         data: {
