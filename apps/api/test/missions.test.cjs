@@ -48,6 +48,7 @@ function createStore(overrides = {}) {
     missions: overrides.missions ?? new Map(),
     items: overrides.items ?? new Map(),
     battles: overrides.battles ?? [],
+    grants: overrides.grants ?? new Map(),
   };
 
   const prisma = {
@@ -106,6 +107,31 @@ function createStore(overrides = {}) {
         const record = [...state.missions.values()].find((row) => row.id === where.id);
         Object.assign(record, data);
         return record;
+      },
+      // Virada condicional como o Postgres real: só vira quando o registro
+      // ainda está no status que o chamador leu. Sem isso, completeMission
+      // e failMission não teriam como detectar a corrida (issue #23).
+      updateMany: async ({ where, data }) => {
+        const record = [...state.missions.values()].find((row) => row.id === where.id);
+        if (!record) return { count: 0 };
+        if (where.status && record.status !== where.status) return { count: 0 };
+        Object.assign(record, data);
+        return { count: 1 };
+      },
+    },
+    rewardGrant: {
+      findUnique: async ({ where }) => state.grants.get(where.battleId) ?? null,
+      // Chave única em battleId como o Postgres real: a segunda concessão
+      // para a mesma batalha falha com P2002.
+      create: async ({ data }) => {
+        if (state.grants.has(data.battleId)) {
+          const error = new Error('Unique constraint failed on the fields: (`battleId`)');
+          error.code = 'P2002';
+          throw error;
+        }
+        const grant = { id: `grant-${state.grants.size + 1}`, createdAt: new Date(), ...data };
+        state.grants.set(data.battleId, grant);
+        return grant;
       },
     },
     characterItem: {
@@ -338,7 +364,7 @@ test('completing a mission credits the reward exactly once', async () => {
   state.missions.set('TRAIL_OF_ASHES', { id: 'm1', characterId: 'character-1', missionCode: 'TRAIL_OF_ASHES', status: 'ACTIVE' });
   const mission = findMission('TRAIL_OF_ASHES');
 
-  const completed = await completeMission(prisma, state.character, 'TRAIL_OF_ASHES');
+  const completed = await completeMission(prisma, state.character, 'TRAIL_OF_ASHES', 'battle-1');
   assert.ok(completed);
   assert.equal(completed.rewards.experience, mission.rewards.experience);
   assert.equal(completed.rewards.gold, mission.rewards.gold);
@@ -348,8 +374,11 @@ test('completing a mission credits the reward exactly once', async () => {
   assert.equal(state.missions.get('TRAIL_OF_ASHES').status, 'COMPLETED');
   assert.equal(state.missions.get('TRAIL_OF_ASHES').progress, 100);
   assert.equal(state.items.get('HERBAL_TONIC').quantity, 1);
+  assert.equal(state.grants.size, 1, 'uma concessão registrada para a batalha');
+  assert.equal(state.grants.get('battle-1').kind, 'MISSION');
+  assert.equal(state.grants.get('battle-1').missionCode, 'TRAIL_OF_ASHES');
 
-  const repeated = await completeMission(prisma, state.character, 'TRAIL_OF_ASHES');
+  const repeated = await completeMission(prisma, state.character, 'TRAIL_OF_ASHES', 'battle-1');
   assert.equal(repeated, null, 'vitória repetida não pode pagar de novo');
   assert.equal(state.character.gold, mission.rewards.gold);
   assert.equal(state.character.experience, mission.rewards.experience);
@@ -357,9 +386,55 @@ test('completing a mission credits the reward exactly once', async () => {
 });
 
 test('completing without an active record does nothing', async () => {
-  assert.equal(await completeMission(prisma, state.character, 'TRAIL_OF_ASHES'), null);
+  assert.equal(await completeMission(prisma, state.character, 'TRAIL_OF_ASHES', 'battle-1'), null);
   assert.equal(state.character.gold, 0);
   assert.equal(state.items.size, 0);
+  assert.equal(state.grants.size, 0);
+});
+
+test('a completion that loses the conditional flip credits nothing', async () => {
+  // Simula a corrida da issue #23 com o isolamento rebaixado: a outra
+  // finalização virou o registro primeiro, então o updateMany condicional
+  // volta count 0 — e nada pode ser creditado, mesmo sem o Serializable
+  // abortar a transação.
+  state.missions.set('TRAIL_OF_ASHES', { id: 'm1', characterId: 'character-1', missionCode: 'TRAIL_OF_ASHES', status: 'ACTIVE' });
+  prisma.characterMission.updateMany = async () => ({ count: 0 });
+
+  assert.equal(await completeMission(prisma, state.character, 'TRAIL_OF_ASHES', 'battle-1'), null);
+  assert.equal(state.character.gold, 0);
+  assert.equal(state.character.experience, 0);
+  assert.equal(state.items.size, 0);
+  assert.equal(state.grants.size, 0, 'sem virada não há concessão');
+});
+
+test('a reward already granted for the battle is returned, not credited twice', async () => {
+  // A concessão desta batalha já foi registrada (retry/replay): o registro
+  // vira COMPLETED, mas o crédito não se repete — devolve o que já existe.
+  state.missions.set('TRAIL_OF_ASHES', { id: 'm1', characterId: 'character-1', missionCode: 'TRAIL_OF_ASHES', status: 'ACTIVE' });
+  state.grants.set('battle-1', {
+    id: 'grant-1',
+    battleId: 'battle-1',
+    characterId: 'character-1',
+    kind: 'MISSION',
+    missionCode: 'TRAIL_OF_ASHES',
+    experience: 90,
+    gold: 40,
+    items: [{ code: 'HERBAL_TONIC', name: 'Tônico de Ervas', quantity: 1 }],
+    createdAt: new Date(),
+  });
+
+  const completed = await completeMission(prisma, state.character, 'TRAIL_OF_ASHES', 'battle-1');
+  assert.ok(completed);
+  assert.deepEqual(completed.rewards, {
+    experience: 90,
+    gold: 40,
+    items: [{ code: 'HERBAL_TONIC', name: 'Tônico de Ervas', quantity: 1 }],
+  });
+  assert.equal(state.missions.get('TRAIL_OF_ASHES').status, 'COMPLETED');
+  assert.equal(state.character.gold, 0, 'a recompensa não pode ser creditada de novo');
+  assert.equal(state.character.experience, 0);
+  assert.equal(state.items.size, 0);
+  assert.equal(state.grants.size, 1, 'nenhuma segunda concessão é criada');
 });
 
 test('a defeat returns the mission to the board without paying', async () => {
