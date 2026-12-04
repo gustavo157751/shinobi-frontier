@@ -13,6 +13,11 @@ export type PresenceSnapshot = {
  * individualmente para que abas duplicadas não inflem o contador e para que o
  * jogador só saia do mundo quando a última aba for fechada.
  *
+ * Cada conexão tem a sua chave com TTL no Redis (issue #26): sem heartbeat
+ * a presença expira sozinha, então um processo morto não deixa fantasma. A
+ * remoção é por conexão, nunca do usuário inteiro — fechar uma aba não tira
+ * da contagem quem segue online em outra instância (issue #27).
+ *
  * A contagem é "melhor esforço": se o Redis ficar indisponível no meio da
  * sessão, a fonte passa a ser a memória local desta instância.
  */
@@ -28,10 +33,10 @@ export class PresenceService {
 
   async join(userId: string, connectionId: string): Promise<PresenceSnapshot> {
     const sessions = this.connections.get(userId) ?? new Set<string>();
-    const wasOffline = sessions.size === 0;
     sessions.add(connectionId);
     this.connections.set(userId, sessions);
-    if (wasOffline) await this.activeStore().add(userId);
+    // Registra cada conexão individualmente no store ativo.
+    await this.activeStore().add(userId, connectionId);
     return this.snapshot();
   }
 
@@ -39,12 +44,25 @@ export class PresenceService {
     const sessions = this.connections.get(userId);
     if (!sessions) return this.snapshot();
     sessions.delete(connectionId);
-    if (sessions.size === 0) {
-      this.connections.delete(userId);
-      // Remove das duas fontes: a ativa pode ter mudado durante a sessão.
-      await Promise.all([this.redisStore.remove(userId), this.memoryStore.remove(userId)]);
-    }
+    if (sessions.size === 0) this.connections.delete(userId);
+    // Remove só a chave desta conexão, das duas fontes: a ativa pode ter
+    // mudado durante a sessão. O DEL é idempotente e não toca as outras
+    // conexões do mesmo usuário.
+    await Promise.all([
+      this.redisStore.remove(userId, connectionId),
+      this.memoryStore.remove(userId, connectionId),
+    ]);
     return this.snapshot();
+  }
+
+  /**
+   * Renova o TTL da presença desta conexão (heartbeat, issue #26). Sem
+   * renovação a chave expira e o jogador some da contagem sozinho. O
+   * heartbeat vai para o store ativo, o que também recupera a presença
+   * quando a fonte muda no meio da sessão (ex.: o Redis volta ao ar).
+   */
+  async heartbeat(userId: string, connectionId: string): Promise<void> {
+    await this.activeStore().heartbeat(userId, connectionId);
   }
 
   async snapshot(): Promise<PresenceSnapshot> {
