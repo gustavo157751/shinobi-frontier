@@ -96,10 +96,8 @@ test('register normalizes email, stores a hash, audits creation and returns no s
   tx.accountAuditEvent.create = async ({ data }) => { auditData = data; return {}; };
 
   const result = await service.register({
-    email: '  AOI@Example.com ',
-    password: 'correct-horse-battery',
-    characterName: 'Aoi',
-    path: 'WIND_DANCER',
+    email: '  AOI@Example.com ', password: 'correct-horse-battery',
+    characterName: 'Aoi', path: 'WIND_DANCER',
   });
 
   assert.equal(createdData.email, 'aoi@example.com');
@@ -264,7 +262,7 @@ test('changePassword troca a senha, invalida sessões e revoga o token atual', a
 });
 
 test('validateSession rejeita jti revogado e versão de token antiga', async () => {
-  prisma.user.findUnique = async () => ({ tokenVersion: 1 });
+  prisma.user.findUnique = async () => ({ ...account, emailVerifiedAt: date, tokenVersion: 1 });
 
   assert.equal(await service.validateSession('user-1', 'jti-1', 1), true);
   assert.equal(await service.validateSession('user-1', 'jti-1', 0), false);
@@ -273,6 +271,17 @@ test('validateSession rejeita jti revogado e versão de token antiga', async () 
 
   prisma.user.findUnique = async () => null;
   assert.equal(await service.validateSession('user-1', undefined, 0), false);
+});
+
+test('validateSession rejeita conta suspensa, excluída ou com e-mail não verificado', async () => {
+  prisma.user.findUnique = async () => ({ ...account, emailVerifiedAt: date, tokenVersion: 1, status: AccountStatus.SUSPENDED });
+  assert.equal(await service.validateSession('user-1', 'jti-1', 1), false);
+
+  prisma.user.findUnique = async () => ({ ...account, emailVerifiedAt: date, tokenVersion: 1, deletedAt: date });
+  assert.equal(await service.validateSession('user-1', 'jti-1', 1), false);
+
+  prisma.user.findUnique = async () => ({ ...account, tokenVersion: 1 });
+  assert.equal(await service.validateSession('user-1', 'jti-1', 1), false);
 });
 
 test('decodeSession extrai sub, jti e exp sem verificar a assinatura', async () => {
