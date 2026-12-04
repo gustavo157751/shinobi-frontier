@@ -63,8 +63,13 @@ beforeEach(() => {
     },
     characterItem: {
       findMany: async () => [...state.items.values()],
-      findUnique: async ({ where }) =>
-        state.items.get(where.characterId_itemCode.itemCode) ?? null,
+      // Como o Prisma real: devolve uma cópia, não a linha viva do Map.
+      // O serviço lê row.quantity depois de consumir o item; com a linha
+      // viva, o `remaining` saía 0 em vez de 1.
+      findUnique: async ({ where }) => {
+        const row = state.items.get(where.characterId_itemCode.itemCode);
+        return row ? { ...row } : null;
+      },
       delete: async ({ where }) => {
         for (const [code, row] of state.items) {
           if (row.id === where.id) state.items.delete(code);
@@ -167,8 +172,8 @@ test('using rejects unknown, missing, material and full-energy items', async () 
   await assert.rejects(service.use('user-1', 'NAO_EXISTE'), (error) => error.getStatus() === 400);
   await assert.rejects(service.use('user-1', 'HERBAL_TONIC'), (error) => error.getStatus() === 400);
 
-  seed('CLOUD_SILK', 1);
-  await assert.rejects(service.use('user-1', 'CLOUD_SILK'), (error) => error.getStatus() === 400);
+  seed('VEIL_SHARD', 1);
+  await assert.rejects(service.use('user-1', 'VEIL_SHARD'), (error) => error.getStatus() === 400);
 
   seed('HERBAL_TONIC', 1);
   state.character.energy = MAX_ENERGY;
