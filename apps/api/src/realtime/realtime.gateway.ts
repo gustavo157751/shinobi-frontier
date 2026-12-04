@@ -3,6 +3,7 @@ import { ConnectedSocket, MessageBody, OnGatewayConnection, OnGatewayDisconnect,
 import { JwtService } from '@nestjs/jwt';
 import { Server, Socket } from 'socket.io';
 import { readSessionCookie } from '../auth/account.util';
+import { JWT_ALGORITHM } from '../auth/jwt-secret';
 import { PresenceService, PresenceSnapshot } from './presence.service';
 
 @WebSocketGateway({namespace:'/game',cors:{origin:process.env.WEB_ORIGIN??'http://localhost:5173',credentials:true}})
@@ -15,7 +16,7 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
   try {
    const token=readSessionCookie(client.handshake.headers.cookie);
    if(!token) throw new Error('missing session cookie');
-   const payload=await this.jwt.verifyAsync<{sub:string}>(token);
+   const payload=await this.jwt.verifyAsync<{sub:string}>(token, { algorithms: [JWT_ALGORITHM] });
    if(typeof payload.sub!=='string'||!payload.sub) throw new Error('invalid session token');
    client.data.userId=payload.sub;
    const snapshot=await this.presence.join(payload.sub,client.id);

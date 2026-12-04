@@ -13,7 +13,7 @@ Primeira fundação executável de um MMORPG de navegador com identidade origina
 Node.js 22+, npm 10+ e Docker.
 
 ## Rodar localmente
-1. Copie `.env.example` para `.env` e substitua `JWT_SECRET` por um segredo aleatório com ao menos 32 caracteres.
+1. Copie `.env.example` para `.env` e substitua `JWT_SECRET` por um segredo aleatório com ao menos 32 caracteres. A API não inicia sem um `JWT_SECRET` com ao menos 32 caracteres, em nenhum ambiente; gere um com `openssl rand -base64 48`.
 2. `docker compose up -d`
 3. `npm ci`
 4. `npm run prisma:generate --workspace @shinobi/api`
@@ -89,7 +89,7 @@ Rotas autenticadas:
 O GitHub versiona o código e executa verificações no Actions; ele não hospeda a API nem o PostgreSQL. Para usar o jogo fora do computador local, hospede o frontend, a API NestJS e um banco PostgreSQL separadamente e configure:
 
 - `DATABASE_URL`: conexão PostgreSQL da API e das migrações.
-- `JWT_SECRET`: segredo aleatório com pelo menos 32 caracteres. Em `NODE_ENV=production`, a API falha ao iniciar se estiver ausente ou curto.
+- `JWT_SECRET`: segredo aleatório com pelo menos 32 caracteres. A API falha ao iniciar se estiver ausente ou curto, em qualquer ambiente — não há segredo padrão. Gere um com `openssl rand -base64 48`.
 - `WEB_ORIGIN`: origem exata do site React, incluindo protocolo e domínio; a API permite credenciais apenas dessa origem.
 - `VITE_API_URL`: URL base pública da API com `/api` no final. É incorporada ao build do frontend, não é um segredo. Se frontend e API compartilham domínio/reverse proxy, pode ser `/api`.
 - `AUTH_COOKIE_SAME_SITE`: `lax` por padrão. Para frontend e API em sites diferentes, use `none` com HTTPS; nesse modo o cookie é sempre `Secure`. Hospedar frontend e API sob o mesmo site reduz problemas de bloqueio de cookies de terceiros.

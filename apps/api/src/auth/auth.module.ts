@@ -5,6 +5,7 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { TrustedFrontendGuard } from './trusted-frontend.guard';
+import { JWT_ALGORITHM, resolveJwtSecret } from './jwt-secret';
 
 @Module({
   imports: [
@@ -12,13 +13,13 @@ import { TrustedFrontendGuard } from './trusted-frontend.guard';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
-        const secret = config.get<string>('JWT_SECRET');
-        if (process.env.NODE_ENV === 'production' && (!secret || secret.length < 32)) {
-          throw new Error('JWT_SECRET deve ter ao menos 32 caracteres em produção.');
-        }
+        // Sem JWT_SECRET válido a API nem inicia, em qualquer ambiente:
+        // não existe segredo padrão nem fallback.
+        const secret = resolveJwtSecret(config);
         return {
-          secret: secret ?? 'local-only-change-me',
-          signOptions: { expiresIn: '2h' },
+          secret,
+          signOptions: { expiresIn: '2h', algorithm: JWT_ALGORITHM },
+          verifyOptions: { algorithms: [JWT_ALGORITHM] },
         };
       },
     }),

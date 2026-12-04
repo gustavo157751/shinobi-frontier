@@ -8,6 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import { AccountStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { readSessionCookie } from './account.util';
+import { JWT_ALGORITHM } from './jwt-secret';
 
 export interface AuthenticatedRequest {
   headers: { cookie?: string };
@@ -28,7 +29,9 @@ export class JwtAuthGuard implements CanActivate {
 
     let payload: { sub: string };
     try {
-      payload = await this.jwt.verifyAsync<{ sub: string }>(token);
+      payload = await this.jwt.verifyAsync<{ sub: string }>(token, {
+        algorithms: [JWT_ALGORITHM],
+      });
     } catch {
       throw new UnauthorizedException('Sua sessão expirou. Entre novamente.');
     }
