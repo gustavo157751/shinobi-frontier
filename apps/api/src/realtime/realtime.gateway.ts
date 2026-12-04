@@ -8,6 +8,9 @@ import { JWT_ALGORITHM } from '../auth/jwt-secret';
 import { PresenceService, PresenceSnapshot } from './presence.service';
 import { WsThrottle, WsThrottleEvent } from './ws-throttle';
 
+/** Janela máxima sem revalidar a sessão de uma conexão já aberta (issue #25). */
+export const SESSION_REVALIDATION_MS = 60_000;
+
 @WebSocketGateway({namespace:'/game',cors:{origin:process.env.WEB_ORIGIN??'http://localhost:5173',credentials:true}})
 export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect {
  @WebSocketServer() server:Server;
@@ -21,11 +24,15 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
    if(!token) throw new Error('missing session cookie');
    const payload=await this.jwt.verifyAsync<{sub:string;jti?:string;tv?:number}>(token, { algorithms: [JWT_ALGORITHM] });
    if(typeof payload.sub!== 'string' || !payload.sub) throw new Error('invalid session token');
-   // Sessão revogada no logout ou invalidada na troca de senha não entra
-   // no mundo, mesmo antes de expirar. A verificação de status da conta
-   // no socket continua pendente (issue #25).
-   if(!(await this.auth.validateSession(payload.sub,payload.jti,payload.tv))) throw new Error('revoked session');
+   // Mesmas checagens do guard HTTP (issue #25): sessão revogada no
+   // logout, invalidada na troca de senha, conta suspensa ou excluída
+   // e e-mail não confirmado não entram no mundo, mesmo antes do
+   // token expirar.
+   if(!(await this.auth.validateSession(payload.sub,payload.jti,payload.tv))) throw new Error('invalid session');
    client.data.userId=payload.sub;
+   client.data.jti=payload.jti;
+   client.data.tv=payload.tv;
+   client.data.sessionValidatedAt=Date.now();
    const snapshot=await this.presence.join(payload.sub,client.id);
    client.emit('session:ready',{userId:payload.sub,online:snapshot.online});
    this.broadcastPresence(snapshot);
@@ -63,6 +70,7 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
  @SubscribeMessage('world:join-map')
  async handleJoinMap(@ConnectedSocket() client: Socket, @MessageBody() data: { mapId: string }) {
   if (this.throttled(client, 'world:join-map')) return;
+  if (!(await this.sessionStillValid(client))) return;
   client.join(data.mapId);
   this.logger.log(`Usuário ${client.data.userId} entrou no mapa ${data.mapId}`);
  }
@@ -75,12 +83,37 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
   const userId = client.data.userId;
   if (!userId) return;
   if (this.throttled(client, 'world:move')) return;
+  if (!(await this.sessionStillValid(client))) return;
 
   client.to(data.mapId).emit('world:player-moved', {
    userId,
    x: data.x,
    y: data.y,
   });
+ }
+
+ /**
+  * Revalida a sessão de uma conexão já aberta: suspensão, exclusão,
+  * e-mail não confirmado, logout ou troca de senha derrubam o socket
+  * sem esperar o token expirar. Para não consultar o banco a cada
+  * movimento, a checagem é refeita no máximo uma vez por janela
+  * (SESSION_REVALIDATION_MS). Retorna false quando a conexão foi
+  * encerrada; a presença sai no handleDisconnect.
+  */
+ private async sessionStillValid(client: Socket): Promise<boolean> {
+  const userId = client.data?.userId as string|undefined;
+  if (!userId) return false;
+  const lastValidated = client.data.sessionValidatedAt as number|undefined;
+  if (lastValidated !== undefined && Date.now() - lastValidated < SESSION_REVALIDATION_MS) return true;
+  const valid = await this.auth.validateSession(userId, client.data.jti as string|undefined, client.data.tv as number|undefined);
+  if (valid) {
+   client.data.sessionValidatedAt = Date.now();
+   return true;
+  }
+  this.logger.debug(`Sessão de ${userId} deixou de ser válida; encerrando socket ${client.id}`);
+  client.emit('session:ended', { reason: 'account-unavailable' });
+  client.disconnect(true);
+  return false;
  }
 
  /**

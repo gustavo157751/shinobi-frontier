@@ -210,18 +210,21 @@ export class AuthService {
   }
 
   /**
-   * Valida uma sessão para o gateway `/game`: o token não pode estar na
-   * denylist e a versão do token precisa ser a atual da conta. Sessões
-   * antigas, emitidas antes do `jti` existir, passam com `tv` 0 — e caem
-   * assim que a senha muda ou o usuário sai em outro dispositivo.
+   * Valida uma sessão para o gateway `/game`: as mesmas checagens do
+   * `JwtAuthGuard` (HTTP) — o token não pode estar na denylist, a versão
+   * do token precisa ser a atual da conta, a conta precisa estar ativa e
+   * com e-mail confirmado, sem exclusão. Sessões antigas, emitidas antes
+   * do `jti` existir, passam com `tv` 0 — e caem assim que a senha muda
+   * ou o usuário sai em outro dispositivo.
    */
   async validateSession(userId: string, jti?: string, tv?: number): Promise<boolean> {
     if (jti && (await this.revocation.isRevoked(jti))) return false;
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { tokenVersion: true },
+      select: { tokenVersion: true, status: true, deletedAt: true, emailVerifiedAt: true },
     });
     if (!user) return false;
+    if (user.status !== AccountStatus.ACTIVE || user.deletedAt || !user.emailVerifiedAt) return false;
     return (tv ?? 0) === (user.tokenVersion ?? 0);
   }
 
