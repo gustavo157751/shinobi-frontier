@@ -18,6 +18,10 @@ export const LOGIN_LOCKOUT_BASE_MS = 60_000;
 export const LOGIN_LOCKOUT_MAX_MS = 15 * 60_000;
 export const REGISTER_ATTEMPT_LIMIT = 3;
 export const REGISTER_ATTEMPT_WINDOW_MS = 60_000;
+export const VERIFY_ATTEMPT_LIMIT = 10;
+export const VERIFY_ATTEMPT_WINDOW_MS = 60_000;
+export const RESEND_ATTEMPT_LIMIT = 3;
+export const RESEND_ATTEMPT_WINDOW_MS = 60_000;
 
 /** Limite de chaves guardadas em memória, para um cliente não inflar o mapa sem fim. */
 const MAX_TRACKED_KEYS = 10_000;
@@ -27,9 +31,14 @@ export interface ThrottleCheck {
   retryAfterSeconds: number;
 }
 
-export function authThrottleKey(kind: 'login' | 'register', ip: string, email?: string): string {
+export function authThrottleKey(kind: 'login' | 'register' | 'verify' | 'resend', ip: string, email?: string): string {
   const safeIp = (ip || 'unknown').trim() || 'unknown';
   if (kind === 'register') return `register:${safeIp}`;
+  if (kind === 'verify') return `verify:${safeIp}`;
+  if (kind === 'resend') {
+    const safeEmail = (email ?? '').trim().toLowerCase() || 'unknown';
+    return `resend:${safeIp}:${safeEmail}`;
+  }
   const safeEmail = (email ?? '').trim().toLowerCase() || 'unknown';
   return `login:${safeIp}:${safeEmail}`;
 }

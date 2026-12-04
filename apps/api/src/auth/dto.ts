@@ -12,3 +12,10 @@ export class LoginDto {
  @IsEmail() @Length(1, 254) email: string;
  @IsString() @Length(10,72) password: string;
 }
+export class VerifyEmailDto {
+ @IsString() @Length(64, 64) @Matches(/^[0-9a-fA-F]{64}$/) token: string;
+}
+export class ResendVerificationDto {
+ @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+ @IsEmail() @Length(1, 254) email: string;
+}

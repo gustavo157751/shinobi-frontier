@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const { after, before, test } = require('node:test');
 
+const { EmailVerificationService } = require('../dist/auth/email-verification.service');
+
 const databaseAvailable = Boolean(process.env.DATABASE_URL);
 let app;
 let baseUrl;
@@ -45,6 +47,38 @@ after(async () => {
   if (app) await app.close();
 });
 
+/**
+ * Registra, confirma o e-mail e entra: o registro sozinho não emite sessão.
+ * Devolve o corpo do registro e o cookie da sessão.
+ */
+async function registerAndLogin({ email, password, characterName, path }) {
+  const origin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
+  const register = await fetch(`${baseUrl}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ email, password, characterName, path }),
+  });
+  assert.equal(register.status, 201);
+  const registration = await register.json();
+  assert.equal(registration.emailVerified, false);
+  const verification = app.get(EmailVerificationService);
+  const { token } = await verification.issueToken(registration.user.id);
+  const verify = await fetch(`${baseUrl}/auth/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ token }),
+  });
+  assert.equal(verify.status, 201);
+  const login = await fetch(`${baseUrl}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ email, password }),
+  });
+  assert.equal(login.status, 201);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  return { registration, cookie };
+}
+
 test('PostgreSQL registration, login, cookie session, protected game route and logout', {
   skip: !databaseAvailable,
 }, async () => {
@@ -71,10 +105,10 @@ test('PostgreSQL registration, login, cookie session, protected game route and l
   assert.equal(registration.user.email, undefined);
   assert.equal(registration.accessToken, undefined);
   assert.equal(registration.character.name, characterName);
-  const registrationCookie = register.headers.get('set-cookie');
-  assert.match(registrationCookie ?? '', /sf_session=/);
-  assert.match(registrationCookie ?? '', /httponly/i);
-  assert.match(registrationCookie ?? '', /path=\//i);
+  // Sem sessão até confirmar o e-mail: nenhum cookie é emitido no registro.
+  assert.equal(registration.emailVerified, false);
+  assert.equal(registration.verificationEmailSent, true);
+  assert.equal(register.headers.get('set-cookie'), null);
 
   const duplicate = await fetch(`${baseUrl}/auth/register`, {
     method: 'POST',
@@ -82,6 +116,55 @@ test('PostgreSQL registration, login, cookie session, protected game route and l
     body: JSON.stringify({ email: email.toUpperCase(), password, characterName: `${characterName}X`, path: 'WIND_DANCER' }),
   });
   assert.equal(duplicate.status, 409);
+
+  // Senha certa, e-mail não confirmado: sem sessão.
+  const unverifiedLogin = await fetch(`${baseUrl}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ email, password }),
+  });
+  assert.equal(unverifiedLogin.status, 403);
+
+  // Reenvio não revela se o e-mail existe.
+  const resendUnknown = await fetch(`${baseUrl}/auth/verify/resend`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ email: 'ninguem@example.com' }),
+  });
+  assert.equal(resendUnknown.status, 201);
+  assert.equal((await resendUnknown.json()).ok, true);
+
+  // Confirmação com o token emitido (o teste usa o serviço direto, como
+  // faria o link do e-mail; em dev o link também vai para o log da API).
+  const verification = app.get(EmailVerificationService);
+  const { token } = await verification.issueToken(registration.user.id);
+  const verify = await fetch(`${baseUrl}/auth/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ token }),
+  });
+  assert.equal(verify.status, 201);
+  assert.equal((await verify.json()).emailVerified, true);
+
+  // Uso único: o mesmo link não confirma duas vezes.
+  const verifyAgain = await fetch(`${baseUrl}/auth/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ token }),
+  });
+  assert.equal(verifyAgain.status, 401);
+
+  // Agora o login emite a sessão.
+  const firstLogin = await fetch(`${baseUrl}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ email, password }),
+  });
+  assert.equal(firstLogin.status, 201);
+  const registrationCookie = firstLogin.headers.get('set-cookie');
+  assert.match(registrationCookie ?? '', /sf_session=/);
+  assert.match(registrationCookie ?? '', /httponly/i);
+  assert.match(registrationCookie ?? '', /path=\//i);
 
   const me = await fetch(`${baseUrl}/auth/me`, {
     headers: { Cookie: registrationCookie.split(';')[0] },
@@ -191,14 +274,7 @@ test('roster recruitment, formation and team bonus frozen into combat', {
   const characterName = `Roster${suffix}`;
   const password = 'test-password-strong';
 
-  const register = await fetch(`${baseUrl}/auth/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: origin },
-    body: JSON.stringify({ email, password, characterName, path: 'STONE_FIST' }),
-  });
-  assert.equal(register.status, 201);
-  const registration = await register.json();
-  const cookie = register.headers.get('set-cookie').split(';')[0];
+  const { registration, cookie } = await registerAndLogin({ email, password, characterName, path: 'STONE_FIST' });
   const json = { 'Content-Type': 'application/json', Origin: origin, Cookie: cookie };
 
   const { PrismaService } = require('../dist/prisma/prisma.service');
@@ -328,14 +404,7 @@ test('talents overview and learning', {
   const characterName = `Talent${suffix}`;
   const password = 'test-password-strong';
 
-  const register = await fetch(`${baseUrl}/auth/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: origin },
-    body: JSON.stringify({ email, password, characterName, path: 'STONE_FIST' }),
-  });
-  assert.equal(register.status, 201);
-  const registration = await register.json();
-  const cookie = register.headers.get('set-cookie').split(';')[0];
+  const { registration, cookie } = await registerAndLogin({ email, password, characterName, path: 'STONE_FIST' });
   const json = { 'Content-Type': 'application/json', Origin: origin, Cookie: cookie };
 
   const { PrismaService } = require('../dist/prisma/prisma.service');

@@ -8,12 +8,16 @@ import {
   LOGIN_IP_ATTEMPT_LIMIT,
   REGISTER_ATTEMPT_LIMIT,
   REGISTER_ATTEMPT_WINDOW_MS,
+  RESEND_ATTEMPT_LIMIT,
+  RESEND_ATTEMPT_WINDOW_MS,
+  VERIFY_ATTEMPT_LIMIT,
+  VERIFY_ATTEMPT_WINDOW_MS,
   authThrottleKey,
 } from './auth-throttle.service';
 
 export const AUTH_THROTTLE_KIND_KEY = 'auth-throttle-kind';
 
-export type AuthThrottleKind = 'login' | 'register';
+export type AuthThrottleKind = 'login' | 'register' | 'verify' | 'resend';
 
 /** Marca o handler com o tipo de limite a aplicar. */
 export const AuthThrottle = (kind: AuthThrottleKind) => SetMetadata(AUTH_THROTTLE_KIND_KEY, kind);
@@ -67,8 +71,14 @@ export class AuthThrottleGuard implements CanActivate {
       if (!perIp.allowed) this.deny(response, perIp.retryAfterSeconds);
     }
 
-    const limit = kind === 'login' ? LOGIN_ATTEMPT_LIMIT : REGISTER_ATTEMPT_LIMIT;
-    const windowMs = kind === 'login' ? LOGIN_ATTEMPT_WINDOW_MS : REGISTER_ATTEMPT_WINDOW_MS;
+    const { limit, windowMs } =
+      kind === 'login'
+        ? { limit: LOGIN_ATTEMPT_LIMIT, windowMs: LOGIN_ATTEMPT_WINDOW_MS }
+        : kind === 'register'
+          ? { limit: REGISTER_ATTEMPT_LIMIT, windowMs: REGISTER_ATTEMPT_WINDOW_MS }
+          : kind === 'verify'
+            ? { limit: VERIFY_ATTEMPT_LIMIT, windowMs: VERIFY_ATTEMPT_WINDOW_MS }
+            : { limit: RESEND_ATTEMPT_LIMIT, windowMs: RESEND_ATTEMPT_WINDOW_MS };
     const check = this.throttle.checkAttempt(key, limit, windowMs);
     if (!check.allowed) this.deny(response, check.retryAfterSeconds);
 

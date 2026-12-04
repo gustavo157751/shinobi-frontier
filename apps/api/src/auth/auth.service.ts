@@ -1,6 +1,8 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { AccountStatus, Prisma } from '@prisma/client';
@@ -11,12 +13,16 @@ import { LoginDto, RegisterDto } from './dto';
 import { normalizeEmail, toPublicAccount } from './account.util';
 import { refreshEnergy } from '../character/energy';
 import { AuthThrottleService } from './auth-throttle.service';
+import { EmailVerificationService } from './email-verification.service';
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
+    private readonly verification: EmailVerificationService,
     private readonly throttle?: AuthThrottleService,
   ) {}
 
@@ -33,8 +39,8 @@ export class AuthService {
 
     const passwordHash = await bcrypt.hash(dto.password, 12);
 
-    try {
-      const user = await this.prisma.$transaction(async (tx) => {
+    const createAccount = async () =>
+      this.prisma.$transaction(async (tx) => {
         const created = await tx.user.create({
           data: {
             email,
@@ -53,7 +59,9 @@ export class AuthService {
         return created;
       });
 
-      return this.issue(user, user.characters[0] ?? null);
+    let user: Awaited<ReturnType<typeof createAccount>>;
+    try {
+      user = await createAccount();
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException('E-mail ou nome de personagem já cadastrado.');
@@ -61,6 +69,28 @@ export class AuthService {
 
       throw error;
     }
+
+    // A conta é criada sem sessão: o e-mail precisa ser confirmado antes
+    // de entrar. O link é enviado (em dev, registrado no log) e pode ser
+    // reenviado por POST /auth/verify/resend. Se a geração do token falhar,
+    // a conta continua criada e o link pode ser pedido depois.
+    let verificationEmailSent = true;
+    try {
+      await this.verification.requestVerification(user.id, email);
+    } catch (error) {
+      this.logger.warn(
+        `Conta ${user.id} criada, mas não foi possível gerar o link de verificação: ` +
+          `${error instanceof Error ? error.message : 'erro desconhecido'}`,
+      );
+      verificationEmailSent = false;
+    }
+
+    return {
+      user: toPublicAccount(user),
+      character: user.characters[0] ?? null,
+      emailVerified: false,
+      verificationEmailSent,
+    };
   }
 
   async login(dto: LoginDto, throttleKey = '') {
@@ -81,6 +111,12 @@ export class AuthService {
       this.throttle?.recordFailure(throttleKey);
       if (user) await this.auditLoginFailed(user.id);
       throw new UnauthorizedException('Credenciais inválidas.');
+    }
+
+    // Senha correta, e-mail ainda não confirmado: sem sessão e sem atualizar
+    // lastLoginAt — a conta só entra depois da verificação.
+    if (!user.emailVerifiedAt) {
+      throw new ForbiddenException('Confirme seu e-mail antes de entrar no mundo.');
     }
 
     const loggedInAt = new Date();
@@ -128,7 +164,7 @@ export class AuthService {
       },
     });
 
-    if (!user || user.status !== AccountStatus.ACTIVE || user.deletedAt) {
+    if (!user || user.status !== AccountStatus.ACTIVE || user.deletedAt || !user.emailVerifiedAt) {
       throw new UnauthorizedException('Sua conta não está disponível.');
     }
 
@@ -150,20 +186,5 @@ export class AuthService {
     } catch {
       // Auditoria é melhor esforço; o login negado já foi decidido.
     }
-  }
-
-  private issue(user: {
-    id: string;
-    status: AccountStatus;
-    emailVerifiedAt: Date | null;
-    lastLoginAt: Date | null;
-    createdAt: Date;
-    characters: unknown[];
-  }, character: unknown) {
-    return {
-      accessToken: this.jwt.sign({ sub: user.id }),
-      user: toPublicAccount(user),
-      character,
-    };
   }
 }

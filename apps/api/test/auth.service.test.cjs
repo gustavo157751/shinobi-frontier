@@ -25,6 +25,8 @@ const account = {
 let tx;
 let prisma;
 let jwt;
+let verification;
+let verificationRequests;
 let service;
 
 beforeEach(() => {
@@ -34,7 +36,7 @@ beforeEach(() => {
       update: async () => ({
         id: account.id,
         status: account.status,
-        emailVerifiedAt: null,
+        emailVerifiedAt: date,
         lastLoginAt: date,
         createdAt: date,
       }),
@@ -47,10 +49,16 @@ beforeEach(() => {
     $transaction: async (callback) => callback(tx),
   };
   jwt = { sign: (payload) => `signed-${payload.sub}` };
-  service = new AuthService(prisma, jwt);
+  verificationRequests = [];
+  verification = {
+    requestVerification: async (userId, email) => {
+      verificationRequests.push({ userId, email });
+    },
+  };
+  service = new AuthService(prisma, jwt, verification);
 });
 
-test('register normalizes email, stores a hash, audits creation and returns a safe DTO', async () => {
+test('register normalizes email, stores a hash, audits creation and returns no session', async () => {
   let createdData;
   let auditData;
   prisma.user.findUnique = async ({ where }) => {
@@ -78,7 +86,11 @@ test('register normalizes email, stores a hash, audits creation and returns a sa
     lastLoginAt: null, createdAt: date,
   });
   assert.equal(result.character, character);
-  assert.equal(result.accessToken, 'signed-user-1');
+  // Sem sessão até a confirmação do e-mail: nada de token para entrar.
+  assert.equal(result.accessToken, undefined);
+  assert.equal(result.emailVerified, false);
+  assert.equal(result.verificationEmailSent, true);
+  assert.deepEqual(verificationRequests, [{ userId: 'user-1', email: 'aoi@example.com' }]);
   assert.equal(JSON.stringify(result).includes('passwordHash'), false);
   assert.equal(JSON.stringify(result).includes('aoi@example.com'), false);
 });
@@ -103,12 +115,12 @@ test('login normalizes email, updates last login, audits success, and omits priv
   let auditData;
   prisma.user.findUnique = async ({ where }) => {
     assert.equal(where.email, 'aoi@example.com');
-    return account;
+    return { ...account, emailVerifiedAt: date };
   };
   tx.user.update = async (query) => {
     updated = query;
     return {
-      id: account.id, status: account.status, emailVerifiedAt: null,
+      id: account.id, status: account.status, emailVerifiedAt: date,
       lastLoginAt: query.data.lastLoginAt, createdAt: date,
     };
   };
@@ -121,6 +133,27 @@ test('login normalizes email, updates last login, audits success, and omits priv
   assert.equal(auditData.event, 'LOGIN_SUCCEEDED');
   assert.equal(JSON.stringify(result).includes('passwordHash'), false);
   assert.equal(JSON.stringify(result).includes('aoi@example.com'), false);
+});
+
+test('denies login with correct password when the email is not verified', async () => {
+  prisma.user.findUnique = async () => account;
+  let transactions = 0;
+  prisma.$transaction = async (callback) => { transactions += 1; return callback(tx); };
+
+  await assert.rejects(
+    service.login({ email: 'aoi@example.com', password: 'correct-horse-battery' }),
+    (error) => error.getStatus() === 403,
+  );
+  assert.equal(transactions, 0);
+});
+
+test('denies current() when the email is not verified', async () => {
+  prisma.user.findUnique = async () => account;
+
+  await assert.rejects(
+    service.current('user-1'),
+    (error) => error.getStatus() === 401,
+  );
 });
 
 test('denies login for suspended accounts', async () => {

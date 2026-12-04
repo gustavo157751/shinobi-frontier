@@ -41,10 +41,15 @@ export class JwtAuthGuard implements CanActivate {
     }
     const account = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { status: true, deletedAt: true },
+      select: { status: true, deletedAt: true, emailVerifiedAt: true },
     });
     if (!account || account.status !== AccountStatus.ACTIVE || account.deletedAt) {
       throw new UnauthorizedException('Sua conta não está disponível.');
+    }
+    // Sessões de antes da verificação (válidas por até 2h) também ficam
+    // bloqueadas aqui: sem e-mail confirmado, nenhuma rota protegida abre.
+    if (!account.emailVerifiedAt) {
+      throw new UnauthorizedException('Confirme seu e-mail para continuar.');
     }
 
     request.user = payload;
