@@ -1,9 +1,24 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { MAX_ENERGY, refreshEnergy } from '../character/energy';
+import { withSerializableRetry } from '../combat/serializable-retry';
 import { PrismaService } from '../prisma/prisma.service';
 import { findItem, ITEM_CATALOGUE } from '../inventory/item-catalogue';
-import { findRecipe, RECIPE_CATALOGUE, RecipeDefinition } from './recipe-catalogue';
+import { findRecipe, RECIPE_CATALOGUE, RecipeDefinition, RecipeInput } from './recipe-catalogue';
+
+/**
+ * Agrega insumos duplicados por itemCode (issue #30, B7): receitas com o
+ * mesmo item duas vezes somam as quantidades antes de validar e consumir.
+ * Sem agregar, a primeira linha zerava o estoque e a segunda falhava —
+ * hoje nenhuma receita repete insumo, mas o catálogo pode evoluir.
+ */
+export function aggregateRecipeInputs(inputs: RecipeInput[]): RecipeInput[] {
+  const aggregated = new Map<string, number>();
+  for (const input of inputs) {
+    aggregated.set(input.itemCode, (aggregated.get(input.itemCode) ?? 0) + input.quantity);
+  }
+  return [...aggregated.entries()].map(([itemCode, quantity]) => ({ itemCode, quantity }));
+}
 
 @Injectable()
 export class CraftingService {
@@ -30,7 +45,18 @@ export class CraftingService {
     const recipe = findRecipe(recipeCode);
     if (!recipe) throw new BadRequestException('Receita desconhecida.');
 
-    return this.prisma.$transaction(async (tx) => {
+    // O resultado nunca pode ser um dos insumos: forjar consumindo o
+    // próprio produto zera o estoque e credita de volta em loop (B7).
+    if (recipe.inputs.some((input) => input.itemCode === recipe.output.itemCode)) {
+      throw new BadRequestException('Receita inválida: o resultado não pode ser um dos insumos.');
+    }
+
+    const inputs = aggregateRecipeInputs(recipe.inputs);
+
+    // Retry de serialização (issue #30, M1): sem ele, um P2034 da transação
+    // Serializable virava 500 genérico em vez de 409 com nova tentativa.
+    return withSerializableRetry(() =>
+      this.prisma.$transaction(async (tx) => {
       const found = await tx.character.findFirst({ where: { userId } });
       if (!found) throw new NotFoundException('Personagem não encontrado.');
       const character = await refreshEnergy(tx, found);
@@ -49,7 +75,7 @@ export class CraftingService {
       // Valida estoque antes de consumir qualquer coisa.
       const stockRows = await tx.characterItem.findMany({ where: { characterId: character.id } });
       const stock = new Map(stockRows.map((row) => [row.itemCode, row]));
-      for (const input of recipe.inputs) {
+      for (const input of inputs) {
         const row = stock.get(input.itemCode);
         if (!row || row.quantity < input.quantity) {
           const name = findItem(input.itemCode)?.name ?? input.itemCode;
@@ -58,7 +84,7 @@ export class CraftingService {
       }
 
       // Consome os materiais.
-      for (const input of recipe.inputs) {
+      for (const input of inputs) {
         const row = stock.get(input.itemCode)!;
         if (row.quantity === input.quantity) {
           await tx.characterItem.delete({ where: { id: row.id } });
@@ -98,7 +124,8 @@ export class CraftingService {
         },
         character: updated,
       };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+    );
   }
 
   private present(recipe: RecipeDefinition, character: { level: number; gold: number }, stock: Map<string, number>) {
