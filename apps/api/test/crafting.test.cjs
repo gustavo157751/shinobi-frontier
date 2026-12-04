@@ -4,6 +4,8 @@ const { beforeEach, test } = require('node:test');
 
 const { CraftingService } = require('../dist/crafting/crafting.service');
 
+const { RECIPE_CATALOGUE } = require('../dist/crafting/recipe-catalogue');
+
 const { ITEM_CATALOGUE } = require('../dist/inventory/item-catalogue');
 
 const { MAX_ENERGY } = require('../dist/character/energy');
@@ -24,8 +26,8 @@ beforeEach(() => {
       vitality: 10,
     },
     items: new Map([
-      ['CLOUD_SILK', { id: 'item-cloud-silk', itemCode: 'CLOUD_SILK', quantity: 2 }],
-      ['EMBER_SHARD', { id: 'item-ember-shard', itemCode: 'EMBER_SHARD', quantity: 1 }],
+      ['VEIL_SHARD', { id: 'item-veil-shard', itemCode: 'VEIL_SHARD', quantity: 2 }],
+      ['ASH_SIGIL', { id: 'item-ash-sigil', itemCode: 'ASH_SIGIL', quantity: 1 }],
     ]),
   };
 
@@ -98,14 +100,9 @@ beforeEach(() => {
 });
 
 test('crafting recipes are defined, affordable and output real items', () => {
-  const serviceSource = require('node:fs').readFileSync(
-    require('node:path').join(__dirname, '..', 'src', 'crafting', 'crafting.service.ts'),
-    'utf8',
-  );
-  const recipeBlock = serviceSource.match(/const RECIPES[\s\S]*?\n\];/);
-  assert.ok(recipeBlock, 'o serviço de forja precisa declarar RECIPES');
-
-  const recipes = eval(`${recipeBlock[0]}; RECIPES`);
+  // O catálogo vive em recipe-catalogue.ts (RECIPE_CATALOGUE); o serviço só
+  // o importa, então o teste lê o catálogo, não o fonte do serviço.
+  const recipes = RECIPE_CATALOGUE;
   assert.ok(recipes.length >= 2);
 
   const codes = new Set();
@@ -113,11 +110,11 @@ test('crafting recipes are defined, affordable and output real items', () => {
     assert.ok(!codes.has(recipe.code), `receita duplicada: ${recipe.code}`);
     codes.add(recipe.code);
     assert.ok(ITEM_CATALOGUE.some((item) => item.code === recipe.output.itemCode));
-    assert.ok(recipe.goldCost > 0);
-    assert.ok(recipe.ingredients.length > 0);
-    for (const ingredient of recipe.ingredients) {
-      assert.ok(ITEM_CATALOGUE.some((item) => item.code === ingredient.itemCode));
-      assert.ok(ingredient.quantity >= 1);
+    assert.ok(Number.isInteger(recipe.goldCost) && recipe.goldCost >= 0);
+    assert.ok(recipe.inputs.length > 0);
+    for (const input of recipe.inputs) {
+      assert.ok(ITEM_CATALOGUE.some((item) => item.code === input.itemCode));
+      assert.ok(input.quantity >= 1);
     }
   }
 });
@@ -129,38 +126,39 @@ test('overview lists recipes with affordability and owned materials', async () =
   assert.equal(overview.gold, 0);
   assert.ok(overview.recipes.length >= 2);
 
-  const tonic = overview.recipes.find((recipe) => recipe.code === 'FORGE_TONIC');
-  assert.equal(tonic.output.itemCode, 'HERBAL_TONIC');
-  assert.equal(tonic.affordable, false);
-  assert.equal(tonic.canCraft, false);
-  assert.deepEqual(tonic.ingredients, [
-    { itemCode: 'CLOUD_SILK', name: 'Seda de Nuvem', quantity: 1, owned: 2, enough: true },
-    { itemCode: 'EMBER_SHARD', name: 'Fragmento de Brasa', quantity: 1, owned: 1, enough: true },
+  const elixir = overview.recipes.find((recipe) => recipe.code === 'VEIL_ELIXIR');
+  assert.equal(elixir.output.code, 'VEIL_ELIXIR');
+  assert.equal(elixir.locked, true, 'nível 2 exigido, personagem nível 1');
+  assert.equal(elixir.affordable, false, 'ouro 0 < 15');
+  assert.deepEqual(elixir.inputs, [
+    { code: 'VEIL_SHARD', name: 'Estilhaço do Véu', quantity: 2, owned: 2 },
   ]);
 });
 
 test('crafting consumes gold and materials and creates the output item', async () => {
+  state.character.level = 2;
   state.character.gold = 100;
 
-  const result = await service.craft('user-1', 'FORGE_TONIC');
+  const result = await service.craft('user-1', 'VEIL_ELIXIR');
 
-  assert.equal(result.recipe.code, 'FORGE_TONIC');
-  assert.equal(result.character.gold, 60);
-  assert.equal(result.item.quantity, 1);
-  assert.equal(state.items.get('CLOUD_SILK').quantity, 1);
-  assert.equal(state.items.has('EMBER_SHARD'), false, 'a última unidade some do inventário');
-  assert.equal(state.items.get('HERBAL_TONIC').quantity, 1);
+  assert.equal(result.recipe.code, 'VEIL_ELIXIR');
+  assert.equal(result.character.gold, 85);
+  assert.equal(result.output.quantity, 1);
+  assert.equal(state.items.has('VEIL_SHARD'), false, 'a última unidade some do inventário');
+  assert.equal(state.items.get('VEIL_ELIXIR').quantity, 1);
 });
 
 test('crafting is rejected for unknown recipes, missing materials and missing gold', async () => {
+  state.character.level = 2;
+
   await assert.rejects(service.craft('user-1', 'NAO_EXISTE'), (error) => error.getStatus() === 400);
 
-  state.items.get('EMBER_SHARD').quantity = 0;
-  await assert.rejects(service.craft('user-1', 'FORGE_TONIC'), (error) => error.getStatus() === 400);
+  state.items.get('VEIL_SHARD').quantity = 0;
+  await assert.rejects(service.craft('user-1', 'VEIL_ELIXIR'), (error) => error.getStatus() === 400);
 
-  state.items.get('EMBER_SHARD').quantity = 1;
+  state.items.get('VEIL_SHARD').quantity = 2;
   state.character.gold = 0;
-  await assert.rejects(service.craft('user-1', 'FORGE_TONIC'), (error) => error.getStatus() === 400);
+  await assert.rejects(service.craft('user-1', 'VEIL_ELIXIR'), (error) => error.getStatus() === 400);
 
-  assert.equal(state.items.get('CLOUD_SILK').quantity, 2, 'forja recusada não consome nada');
+  assert.equal(state.items.get('VEIL_SHARD').quantity, 2, 'forja recusada não consome nada');
 });
