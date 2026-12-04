@@ -56,14 +56,16 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
  }
 
  @SubscribeMessage('world:ping')
- ping(@ConnectedSocket() client:Socket,@MessageBody() body:{sentAt?:number}){
+ async ping(@ConnectedSocket() client:Socket,@MessageBody() body:{sentAt?:number}){
   if (this.throttled(client, 'world:ping')) return undefined;
+  await this.renewPresence(client);
   return {event:'world:pong',data:{receivedAt:Date.now(),sentAt:body?.sentAt??null}};
  }
 
  @SubscribeMessage('world:presence')
  async requestPresence(@ConnectedSocket() client:Socket){
   if (this.throttled(client, 'world:presence')) return undefined;
+  await this.renewPresence(client);
   return {event:'world:presence',data:await this.presence.snapshot()};
  }
 
@@ -114,6 +116,23 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
   client.emit('session:ended', { reason: 'account-unavailable' });
   client.disconnect(true);
   return false;
+ }
+
+ /**
+  * Renova o TTL da presença desta conexão (heartbeat, issue #26). Sem
+  * renovação a chave expira em PRESENCE_TTL_SECONDS e o jogador some da
+  * contagem sozinho — é o que impede fantasmas quando o processo morre
+  * ou a conexão cai sem disconnect limpo. Uma falha aqui nunca impede o
+  * pong nem a resposta de presença.
+  */
+ private async renewPresence(client: Socket): Promise<void> {
+  const userId = client.data?.userId as string|undefined;
+  if (!userId) return;
+  try {
+   await this.presence.heartbeat(userId, client.id);
+  } catch (error) {
+   this.logger.debug(`Falha ao renovar presença de ${userId}: ${error instanceof Error?error.message:'erro desconhecido'}`);
+  }
  }
 
  /**

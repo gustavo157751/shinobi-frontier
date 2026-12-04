@@ -44,7 +44,15 @@ export function useWorldPresence(enabled: boolean): WorldPresence {
       if (typeof payload?.online === 'number') setOnline(payload.online);
     });
 
+    // Heartbeat (issue #26): sem renovação, a presença expira no Redis em
+    // 60s (PRESENCE_TTL_SECONDS). O ping a cada 20s mantém o jogador online
+    // enquanto a aba estiver aberta — inclusive parado, sem se mover.
+    const heartbeat = setInterval(() => {
+      if (s.connected) s.emit('world:ping', { sentAt: Date.now() });
+    }, 20_000);
+
     return () => {
+      clearInterval(heartbeat);
       s.removeAllListeners();
       s.disconnect();
     };
