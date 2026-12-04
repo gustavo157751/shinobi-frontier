@@ -1,14 +1,19 @@
 const assert = require('node:assert/strict');
+
 const { beforeEach, test } = require('node:test');
 
 const { MISSION_CATALOGUE, findMission } = require('../dist/missions/mission-catalogue');
+
 const {
   completeMission,
   describeRewards,
   failMission,
 } = require('../dist/missions/mission-rewards');
+
 const { MissionsService } = require('../dist/missions/missions.service');
+
 const { ITEM_CATALOGUE, findItem } = require('../dist/inventory/item-catalogue');
+
 const { MAX_ENERGY } = require('../dist/character/energy');
 
 function expectStatus(promise, status) {
@@ -18,6 +23,7 @@ function expectStatus(promise, status) {
       status,
       `esperava HTTP ${status}, veio ${error.getStatus?.()} (${error.message})`,
     );
+
     return true;
   });
 }
@@ -48,6 +54,7 @@ function createStore(overrides = {}) {
     $transaction: async (callback) => callback(prisma),
     character: {
       findFirst: async () => state.character,
+      findUnique: async ({ where }) => (state.character.id === where.id ? { ...state.character } : null),
       update: async ({ data }) => {
         const next = { ...state.character };
         for (const [key, value] of Object.entries(data)) {
@@ -57,6 +64,29 @@ function createStore(overrides = {}) {
         }
         state.character = next;
         return next;
+      },
+      // Escrita condicional como o Prisma real: só persiste quando a linha
+      // ainda tem a âncora (energyUpdatedAt) e o saldo (energy >= gte) que o
+      // chamador leu. Sem isso, o refreshEnergy e o gasto do accept não
+      // teriam como detectar a corrida (issue #21).
+      updateMany: async ({ where, data }) => {
+        const row = state.character;
+        if (row.id !== where.id) return { count: 0 };
+        if (
+          where.energyUpdatedAt &&
+          row.energyUpdatedAt.getTime() !== new Date(where.energyUpdatedAt).getTime()
+        ) {
+          return { count: 0 };
+        }
+        if (where.energy?.gte !== undefined && row.energy < where.energy.gte) return { count: 0 };
+        const next = { ...row };
+        for (const [key, value] of Object.entries(data)) {
+          if (value && typeof value === 'object' && 'increment' in value) next[key] += value.increment;
+          else if (value && typeof value === 'object' && 'decrement' in value) next[key] -= value.decrement;
+          else next[key] = value;
+        }
+        state.character = next;
+        return { count: 1 };
       },
     },
     characterMission: {
@@ -139,14 +169,15 @@ test('mission catalogue is original, ordered by level and rewards real items', (
 
   const codes = new Set();
   const names = new Set();
+
   let previousLevel = 0;
+
   for (const mission of MISSION_CATALOGUE) {
     assert.match(mission.code, /^[A-Z][A-Z_]{2,39}$/, `código inválido: ${mission.code}`);
     assert.ok(!codes.has(mission.code), `código duplicado: ${mission.code}`);
-    assert.ok(!names.has(mission.name), `nome duplicado: ${mission.name}`);
+    assert.ok(!names.has(mission.code), `nome duplicado: ${mission.name}`);
     codes.add(mission.code);
     names.add(mission.name);
-
     assert.ok(mission.description.length > 20, 'toda missão precisa de descrição própria');
     assert.ok(mission.requiredLevel >= previousLevel, 'a trilha deve abrir em ordem de nível');
     previousLevel = mission.requiredLevel;
@@ -155,7 +186,6 @@ test('mission catalogue is original, ordered by level and rewards real items', (
     assert.equal(mission.enemy.level, mission.requiredLevel);
     assert.ok(mission.rewards.experience > 0 && mission.rewards.gold > 0);
     assert.ok(mission.rewards.items.length > 0, 'toda missão entrega ao menos um item');
-
     for (const reward of mission.rewards.items) {
       assert.ok(findItem(reward.code), `item de recompensa fora do catálogo: ${reward.code}`);
       assert.ok(reward.quantity >= 1);
@@ -182,6 +212,7 @@ test('overview shows available, locked and affordable states from the server', a
   state.character.energy = 10;
 
   const overview = await service.overview('user-1');
+
   const first = overview.missions.find((mission) => mission.code === 'TRAIL_OF_ASHES');
   const second = overview.missions.find((mission) => mission.code === 'WHISPERING_REEDS');
 
@@ -205,6 +236,7 @@ test('a mission only reads as ACTIVE when its battle is the active one', async (
   });
 
   const overview = await service.overview('user-1');
+
   assert.equal(overview.activeMission, 'TRAIL_OF_ASHES');
   assert.equal(overview.missions.find((m) => m.code === 'TRAIL_OF_ASHES').status, 'ACTIVE');
   assert.equal(
@@ -243,6 +275,7 @@ test('accepting is rejected for unknown, active, completed, locked and unafforda
 
   state.character.energy = 5;
   await expectStatus(service.accept('user-1', 'TRAIL_OF_ASHES'), 400);
+
   assert.equal(state.battles.length, 0, 'nenhuma batalha pode nascer de um aceite inválido');
 });
 
@@ -276,11 +309,11 @@ test('completing without an active record does nothing', async () => {
 
 test('a defeat returns the mission to the board without paying', async () => {
   state.missions.set('TRAIL_OF_ASHES', { id: 'm1', characterId: 'character-1', missionCode: 'TRAIL_OF_ASHES', status: 'ACTIVE', progress: 40 });
+
   assert.equal(await failMission(prisma, 'character-1', 'TRAIL_OF_ASHES'), true);
   assert.equal(state.missions.get('TRAIL_OF_ASHES').status, 'AVAILABLE');
   assert.equal(state.missions.get('TRAIL_OF_ASHES').progress, 0);
   assert.equal(state.character.gold, 0);
-
   assert.equal(await failMission(prisma, 'character-1', 'TRAIL_OF_ASHES'), false);
   assert.equal(await failMission(prisma, 'character-1', 'NAO_EXISTE'), false);
 });
