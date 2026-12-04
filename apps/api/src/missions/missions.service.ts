@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { MAX_ENERGY, refreshEnergy } from '../character/energy';
 import { buildBattleState, presentBattle } from '../combat/battle-state';
+import { mapActiveCombatConflict } from '../combat/single-active-combat';
 import { PrismaService } from '../prisma/prisma.service';
 import { loadFormationBonus } from '../roster/team-bonus';
 import { talentBonuses, mergeBonuses } from '../talents/talent-bonus';
@@ -127,7 +128,7 @@ export class MissionsService {
         battle: presentBattle(battle),
         character: updated,
       };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(mapActiveCombatConflict);
   }
 
   private present(

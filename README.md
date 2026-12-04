@@ -68,6 +68,7 @@ docs/         # Documentação de arquitetura e decisões
 - **Revogação de sessão:** logout revoga o token, troca de senha invalida todas as sessões e há recuperação de senha por token de uso único.
 - **Esquadrão:** criação e gerenciamento de até 4 ninjas por jogador.
 - **Combate PvE por turnos:** batalhas contra inimigos com habilidades, turnos e recompensas.
+- **Um só confronto ativo:** índice único parcial no Postgres impede duas batalhas ativas do mesmo personagem, mesmo com requisições simultâneas; a tentativa perdedora recebe 409 e nada é gasto.
 - **Missões:** aceitar, acompanhar e concluir missões com recompensas.
 - **Inventário e forja:** itens, equipamentos e evolução de armas.
 - **Talentos:** árvore de progressão do personagem.
@@ -105,6 +106,10 @@ Os eventos registrados são `REGISTERED`, `LOGIN_FAILED`, `LOGIN_SUCCEEDED`, `EM
 - Senhas usam bcrypt com fator 12 e nunca aparecem nas respostas da API.
 - Contas podem ser `ACTIVE`, `SUSPENDED` ou `DELETED`; contas suspensas ou excluídas não entram.
 - Eventos de conta (registro, login, verificação de e-mail, logout, troca e reset de senha) são auditados na tabela `AccountAuditEvent`.
+
+## Combate e missões
+
+Um personagem só tem um confronto ativo por vez, e a garantia vive no banco: um índice único parcial no Postgres (`CombatBattle_characterId_active_key`, em `(characterId)` onde `status = 'ACTIVE'`) impede duas batalhas ativas mesmo quando duas requisições passam pela checagem em código ao mesmo tempo. O Prisma não expressa índices parciais, por isso a constraint vive em SQL na migration `20261204000002_single_active_combat`. A tentativa perdedora recebe 409 — "Você já tem um confronto ativo" quando o índice barra a criação, ou "Outra ação foi processada ao mesmo tempo. Tente novamente." quando a transação em Serializable é abortada antes — e a transação inteira é desfeita, sem gastar energia nem marcar a missão. Encerrar a batalha (vitória ou derrota) tira a linha do índice e libera o próximo confronto.
 
 ## Testes
 
