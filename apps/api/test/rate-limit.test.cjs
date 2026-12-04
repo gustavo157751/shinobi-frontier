@@ -38,8 +38,14 @@ test('login: 5 falhas em 10 minutos bloqueiam, e o bloqueio não é estendido po
   // Tentativa durante o bloqueio não reinicia o relógio.
   throttle.recordFailure(key, NOW + 10_000);
   assert.ok(throttle.lockoutRemainingSeconds(key, NOW + 10_000) <= LOGIN_LOCKOUT_BASE_MS / 1000);
-  // Bloqueio expira.
-  assert.equal(throttle.lockoutRemainingSeconds(key, NOW + LOGIN_LOCKOUT_BASE_MS + 1000), 0);
+  // Bloqueio expira. O bloqueio começa na 5ª falha (NOW + 4000), não na 1ª.
+  assert.equal(
+    throttle.lockoutRemainingSeconds(
+      key,
+      NOW + (LOGIN_FAILURES_BEFORE_LOCKOUT - 1) * 1000 + LOGIN_LOCKOUT_BASE_MS + 1000,
+    ),
+    0,
+  );
 });
 
 test('login: bloqueio progressivo dobra a cada sequência de falhas e sucesso limpa tudo', () => {
@@ -47,7 +53,9 @@ test('login: bloqueio progressivo dobra a cada sequência de falhas e sucesso li
   const key = authThrottleKey('login', '203.0.113.10', 'aoi@example.com');
   const lock = (start) => {
     for (let i = 0; i < LOGIN_FAILURES_BEFORE_LOCKOUT; i += 1) throttle.recordFailure(key, start + i * 1000);
-    return throttle.lockoutRemainingSeconds(key, start + 5000);
+    // Mede no instante da 5ª falha, quando o bloqueio começa: o restante é
+    // a duração cheia (60s, depois 120s), não 59s/119s.
+    return throttle.lockoutRemainingSeconds(key, start + (LOGIN_FAILURES_BEFORE_LOCKOUT - 1) * 1000);
   };
   assert.equal(lock(NOW), LOGIN_LOCKOUT_BASE_MS / 1000);
   assert.equal(lock(NOW + 120_000), (LOGIN_LOCKOUT_BASE_MS * 2) / 1000);
