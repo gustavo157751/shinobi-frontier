@@ -175,7 +175,7 @@ test('mission catalogue is original, ordered by level and rewards real items', (
   for (const mission of MISSION_CATALOGUE) {
     assert.match(mission.code, /^[A-Z][A-Z_]{2,39}$/, `código inválido: ${mission.code}`);
     assert.ok(!codes.has(mission.code), `código duplicado: ${mission.code}`);
-    assert.ok(!names.has(mission.code), `nome duplicado: ${mission.name}`);
+    assert.ok(!names.has(mission.name), `nome duplicado: ${mission.name}`);
     codes.add(mission.code);
     names.add(mission.name);
     assert.ok(mission.description.length > 20, 'toda missão precisa de descrição própria');
