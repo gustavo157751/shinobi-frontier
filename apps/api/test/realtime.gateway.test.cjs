@@ -12,6 +12,7 @@ let sessionValid;
 let presence;
 let joins;
 let leaves;
+let heartbeats;
 let server;
 let serverEmits;
 let gateway;
@@ -40,7 +41,7 @@ function createClient() {
 }
 
 beforeEach(() => {
-  jwt = {
+jwt = {
     verifyAsync: async () => ({ sub: 'user-1', jti: 'jti-1', tv: 0 }),
   };
   validateSessionCalls = [];
@@ -53,9 +54,11 @@ beforeEach(() => {
   };
   joins = [];
   leaves = [];
+  heartbeats = [];
   presence = {
     join: async (userId, connectionId) => { joins.push({ userId, connectionId }); return snapshot; },
     leave: async (userId, connectionId) => { leaves.push({ userId, connectionId }); return snapshot; },
+    heartbeat: async (userId, connectionId) => { heartbeats.push({ userId, connectionId }); },
     snapshot: async () => snapshot,
   };
   serverEmits = [];
@@ -103,6 +106,26 @@ test('handleDisconnect remove a presença e avisa o mundo', async () => {
 
   assert.deepEqual(leaves, [{ userId: 'user-1', connectionId: 'socket-1' }]);
   assert.deepEqual(serverEmits, [{ event: 'world:presence', data: snapshot }]);
+});
+
+test('world:ping renova a presença da conexão e responde pong', async () => {
+  const client = await connect();
+
+  const result = await gateway.ping(client, { sentAt: 123 });
+
+  assert.deepEqual(heartbeats, [{ userId: 'user-1', connectionId: 'socket-1' }]);
+  assert.equal(result.event, 'world:pong');
+  assert.equal(result.data.sentAt, 123);
+  assert.equal(client.disconnected, false);
+});
+
+test('world:presence renova a presença antes de responder', async () => {
+  const client = await connect();
+
+  const result = await gateway.requestPresence(client);
+
+  assert.deepEqual(heartbeats, [{ userId: 'user-1', connectionId: 'socket-1' }]);
+  assert.deepEqual(result.data, snapshot);
 });
 
 test('handleJoinMap não reconsulta o banco dentro da janela de revalidação', async () => {
