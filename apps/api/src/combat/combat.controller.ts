@@ -23,4 +23,11 @@ export class CombatController {
   act(@Req() request: AuthenticatedRequest, @Body() dto: CombatActionDto) {
     return this.combat.act(request.user.sub, dto.action);
   }
+
+  // Desistência (issue #30, M19): válvula de escape quando a batalha
+  // trava — sem ela, só vitória ou derrota encerravam o confronto.
+  @Post('forfeit')
+  forfeit(@Req() request: AuthenticatedRequest) {
+    return this.combat.forfeit(request.user.sub);
+  }
 }
