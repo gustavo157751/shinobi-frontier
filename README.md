@@ -52,6 +52,31 @@ cd apps/api && npm install && npm run start:dev
 cd apps/web && npm install && npm run dev
 ```
 
+### Segredos de desenvolvimento
+
+O `docker-compose.yml` é **só para desenvolvimento local** e não expõe
+Postgres nem Redis para a rede: as portas só escutam em `127.0.0.1` e as
+senhas são obrigatórias, vindas do arquivo `.env` (não commitado).
+
+```bash
+cp .env.example .env
+```
+
+Depois gere valores próprios no `.env` — o `.env.example` só traz
+marcadores `CHANGE_ME`, e a API não inicia com eles:
+
+```bash
+openssl rand -hex 32    # POSTGRES_PASSWORD / DATABASE_URL
+openssl rand -hex 32    # REDIS_PASSWORD / REDIS_URL
+openssl rand -base64 48 # JWT_SECRET (ao menos 32 caracteres)
+```
+
+Use o **mesmo valor** em `POSTGRES_PASSWORD` e na `DATABASE_URL`, e o
+mesmo valor em `REDIS_PASSWORD` e na `REDIS_URL`. Nunca commite o `.env`
+real e nunca use esses valores fora do dev local: valores fracos de
+desenvolvimento já commitados no histórico devem ser tratados como
+comprometidos e rotacionados se algum dia foram usados em outro ambiente.
+
 ## Estrutura
 
 ```text
