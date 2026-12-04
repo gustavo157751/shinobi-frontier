@@ -29,16 +29,20 @@ function configureDatabaseUrl() {
     return;
   }
 
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('Defina DATABASE_URL explicitamente para migrar o banco de produção.');
+  // O .env.example só serve para o banco local de desenvolvimento: fora de
+  // dev, DATABASE_URL tem que ser explícita — nunca use a URL de exemplo
+  // (que agora é só um marcador) em teste, staging ou produção.
+  const nodeEnv = process.env.NODE_ENV ?? '';
+  if (nodeEnv !== '' && nodeEnv !== 'development') {
+    throw new Error('Defina DATABASE_URL explicitamente fora do ambiente de desenvolvimento.');
   }
 
   const exampleUrl = readDatabaseUrl(path.join(repositoryRoot, '.env.example'));
-  if (!exampleUrl) {
-    throw new Error('DATABASE_URL ausente. Configure-a no arquivo .env antes de migrar.');
+  if (!exampleUrl || exampleUrl.includes('CHANGE_ME')) {
+    throw new Error('DATABASE_URL ausente. Configure-a no arquivo .env antes de migrar (copie .env.example para .env e gere valores próprios).');
   }
   process.env.DATABASE_URL = exampleUrl;
-  console.warn('DATABASE_URL não definida; usando o PostgreSQL local do .env.example. Inicie-o com docker compose up -d.');
+  console.warn('DATABASE_URL não definida; usando o PostgreSQL local do .env.example (somente desenvolvimento). Inicie-o com docker compose up -d.');
 }
 
 function findPrismaCli() {
