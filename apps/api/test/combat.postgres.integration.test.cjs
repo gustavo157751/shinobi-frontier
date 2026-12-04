@@ -149,14 +149,23 @@ test('two concurrent combat starts charge energy once and open one battle', {
   const firstBody = await first.json();
   const secondBody = await second.json();
 
-  // Uma abre a batalha; a outra devolve a mesma batalha (caminho idempotente
-  // do start) ou 409, quando a corrida acontece dentro da transação.
-  assert.equal(first.status, 201);
-  assert.ok([201, 409].includes(second.status));
-  if (second.status === 201) {
-    assert.equal(secondBody.battle.id, firstBody.battle.id);
+  // Qualquer uma das duas pode vencer a corrida: a vencedora abre a batalha
+  // (201) e a perdedora devolve a mesma batalha (caminho idempotente do
+  // start) ou 409, quando a corrida acontece dentro da transação. A ordem
+  // de disparo não decide a vencedora, então o teste identifica cada uma
+  // pelo status em vez de assumir que a primeira sempre vence.
+  const winner = first.status === 201
+    ? { status: first.status, body: firstBody }
+    : { status: second.status, body: secondBody };
+  const loser = first.status === 201
+    ? { status: second.status, body: secondBody }
+    : { status: first.status, body: firstBody };
+  assert.equal(winner.status, 201);
+  assert.ok([201, 409].includes(loser.status));
+  if (loser.status === 201) {
+    assert.equal(loser.body.battle.id, winner.body.battle.id);
   } else {
-    assert.match(secondBody.message, /confronto ativo|ao mesmo tempo/);
+    assert.match(loser.body.message, /confronto ativo|ao mesmo tempo/);
   }
 
   assert.equal(await activeBattleCount(prisma, characterId), 1);
