@@ -121,7 +121,7 @@ model CharacterNinja {
   stars       Int       @default(1)
   position    Int?
   character   Character @relation(fields: [characterId], references: [id], onDelete: Cascade)
-  ninja       Ninja     @relation(fields: [characterId], references: [id])
+  ninja       Ninja     @relation(fields: [ninjaId], references: [id])
 
   @@unique([characterId, ninjaId])
 }
