@@ -8,15 +8,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { loadFormationBonus } from '../roster/team-bonus';
 import { talentBonuses, mergeBonuses } from '../talents/talent-bonus';
 import { BattleState, buildBattleState, NO_TEAM, presentBattle } from './battle-state';
+import { claimRewardGrant, CombatReward, grantedReward } from './reward-grant';
+import { withSerializableRetry } from './serializable-retry';
 import { mapActiveCombatConflict } from './single-active-combat';
 
 type CombatAction = 'strike' | 'technique' | 'guard';
-
-type CombatReward = {
-  experience: number;
-  gold: number;
-  items: Array<{ code: string; name: string; quantity: number }>;
-};
 
 export { describeTeam } from './battle-state';
 
@@ -96,116 +92,217 @@ export class CombatService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(mapActiveCombatConflict);
   }
 
+  /**
+   * Devolve o resultado de uma batalha já encerrada por um `act` concorrente:
+   * a batalha final, o personagem atualizado e a recompensa registrada — sem
+   * creditar nada de novo. É o caminho idempotente da issue #23.
+   */
+  private async presentFinishedBattle(
+    tx: Prisma.TransactionClient,
+    battle: {
+      id: string;
+      status: string;
+      state: Prisma.JsonValue;
+      createdAt: Date;
+      updatedAt: Date;
+    },
+    character: { id: string },
+  ) {
+    const [fresh, grant] = await Promise.all([
+      tx.character.findUnique({ where: { id: character.id } }),
+      tx.rewardGrant.findUnique({ where: { battleId: battle.id } }),
+    ]);
+    if (!fresh) throw new NotFoundException('Personagem não encontrado.');
+    return {
+      battle: presentBattle(battle),
+      character: fresh,
+      reward: grant ? grantedReward(grant) : null,
+    };
+  }
+
   async act(userId: string, action: CombatAction) {
-    return this.prisma.$transaction(async (tx) => {
-      const character = await tx.character.findFirst({ where: { userId } });
-      if (!character) throw new NotFoundException('Personagem não encontrado.');
+    // A transação roda em Serializable, mas a recompensa não depende só dela
+    // (issue #23): o encerramento da batalha é uma virada condicional
+    // ACTIVE→VICTORY/DEFEAT e a recompensa tem chave de idempotência por
+    // batalha. Se a transação for abortada por P2034, tenta de novo com
+    // backoff curto; na nova tentativa, se a batalha já foi encerrada por um
+    // act concorrente, devolve o resultado existente em vez de 409/500.
+    let battleId: string | null = null;
 
-      const battle = await tx.combatBattle.findFirst({
-        where: { characterId: character.id, status: 'ACTIVE' },
-        orderBy: { createdAt: 'desc' },
-      });
+    return withSerializableRetry(() =>
+      this.prisma.$transaction(async (tx) => {
+        const character = await tx.character.findFirst({ where: { userId } });
+        if (!character) throw new NotFoundException('Personagem não encontrado.');
 
-      if (!battle) throw new NotFoundException('Não há confronto ativo.');
+        let battle;
+        if (battleId) {
+          // Nova tentativa após P2034: volta para a MESMA batalha, e não para
+          // qualquer confronto ativo que tenha nascido depois.
+          battle = await tx.combatBattle.findUnique({ where: { id: battleId } });
+          if (battle && battle.status !== 'ACTIVE') {
+            return this.presentFinishedBattle(tx, battle, character);
+          }
+          if (!battle) throw new NotFoundException('Confronto não encontrado.');
+        } else {
+          battle = await tx.combatBattle.findFirst({
+            where: { characterId: character.id, status: 'ACTIVE' },
+            orderBy: { createdAt: 'desc' },
+          });
+          if (!battle) throw new NotFoundException('Não há confronto ativo.');
+          battleId = battle.id;
+        }
 
-      const state = battle.state as unknown as BattleState;
+        const state = battle.state as unknown as BattleState;
 
-      // Confrontos antigos não têm `team`: o bônus fica zerado em vez de quebrar.
-      const team = state.team ?? NO_TEAM;
+        // Confrontos antigos não têm `team`: o bônus fica zerado em vez de quebrar.
+        const team = state.team ?? NO_TEAM;
 
-      const turn = state.turn;
+        const turn = state.turn;
 
-      let actionText: string;
+        let actionText: string;
 
-      if (action === 'technique') {
-        if (state.player.chakra < 25) throw new BadRequestException('Você precisa de 25 pontos de chakra para usar a técnica.');
-        state.player.chakra -= 25;
-        const damage = 22 + character.intelligence * 2 + character.level * 3 + team.techniqueBonus;
-        state.enemy.hp = Math.max(0, state.enemy.hp - damage);
-        actionText = 'Você libera uma técnica original e causa ' + damage + ' de dano.';
-      } else if (action === 'guard') {
-        const recovered = 12 + team.guardChakra;
-        state.player.chakra = Math.min(state.player.maxChakra, state.player.chakra + recovered);
-        actionText = 'Você firma a guarda e recupera ' + recovered + ' pontos de chakra.';
-      } else {
-        const damage = 12 + character.strength * 2 + character.level * 2 + team.damageBonus;
-        state.enemy.hp = Math.max(0, state.enemy.hp - damage);
-        state.player.chakra = Math.min(state.player.maxChakra, state.player.chakra + 5);
-        actionText = 'Seu golpe certeiro causa ' + damage + ' de dano.';
-      }
+        if (action === 'technique') {
+          if (state.player.chakra < 25) throw new BadRequestException('Você precisa de 25 pontos de chakra para usar a técnica.');
+          state.player.chakra -= 25;
+          const damage = 22 + character.intelligence * 2 + character.level * 3 + team.techniqueBonus;
+          state.enemy.hp = Math.max(0, state.enemy.hp - damage);
+          actionText = 'Você libera uma técnica original e causa ' + damage + ' de dano.';
+        } else if (action === 'guard') {
+          const recovered = 12 + team.guardChakra;
+          state.player.chakra = Math.min(state.player.maxChakra, state.player.chakra + recovered);
+          actionText = 'Você firma a guarda e recupera ' + recovered + ' pontos de chakra.';
+        } else {
+          const damage = 12 + character.strength * 2 + character.level * 2 + team.damageBonus;
+          state.enemy.hp = Math.max(0, state.enemy.hp - damage);
+          state.player.chakra = Math.min(state.player.maxChakra, state.player.chakra + 5);
+          actionText = 'Seu golpe certeiro causa ' + damage + ' de dano.';
+        }
 
-      state.logs.push({ turn, text: actionText, side: 'player' });
+        state.logs.push({ turn, text: actionText, side: 'player' });
 
-      let status = 'ACTIVE';
+        let status = 'ACTIVE';
 
-      let reward: CombatReward | null = null;
+        let reward: CombatReward | null = null;
 
-      let updatedCharacter: typeof character | MissionCharacter = character;
+        let updatedCharacter: typeof character | MissionCharacter = character;
 
-      if (state.enemy.hp <= 0) {
-        status = 'VICTORY';
+        // A recompensa do treino é determinística (só depende do nível), então
+        // o texto da vitória já pode entrar no relato antes da virada. A da
+        // missão depende do resultado de completeMission e é anexada depois.
+        const training =
+          !state.mission && state.enemy.hp <= 0
+            ? { experience: 70 + character.level * 20, gold: 25 + character.level * 8 }
+            : null;
 
-        if (state.mission) {
-          // Missão: a recompensa vem do catálogo, nunca do treino padrão.
-          const completion = await completeMission(tx, character, state.mission.code);
+        if (state.enemy.hp <= 0) {
+          status = 'VICTORY';
 
-          if (completion) {
-            reward = completion.rewards;
-            updatedCharacter = completion.character;
-            state.logs.push({ turn, text: describeRewards(completion), side: 'system' });
-          } else {
+          if (training) {
+            reward = { ...training, items: [] };
             state.logs.push({
               turn,
-              text: 'Esta missão já havia sido concluída; nenhuma recompensa adicional foi creditada.',
+              text: 'Vitória! Você recebeu ' + training.experience + ' de experiência e ' + training.gold + ' ryō.',
               side: 'system',
             });
           }
         } else {
-          const training = { experience: 70 + character.level * 20, gold: 25 + character.level * 8 };
-          const progression = applyExperience(character, training.experience);
-          reward = { ...training, items: [] };
-          state.logs.push({
-            turn,
-            text: 'Vitória! Você recebeu ' + training.experience + ' de experiência e ' + training.gold + ' ryō.',
-            side: 'system',
-          });
+          const incoming = (state.enemy.attack ?? 8 + state.enemy.level * 3) + Math.floor(turn / 2);
+          const mitigated = Math.max(1, Math.round(incoming * (1 - team.damageReduction)));
+          const damage = action === 'guard' ? Math.max(1, Math.floor(mitigated * 0.4)) : mitigated;
+          state.player.hp = Math.max(0, state.player.hp - damage);
+          state.logs.push({ turn, text: state.enemy.name + ' contra-ataca e causa ' + damage + ' de dano.', side: 'enemy' });
+          state.turn += 1;
 
-          updatedCharacter = await tx.character.update({
-            where: { id: character.id },
-            data: { ...progression, gold: { increment: training.gold } },
-          });
-        }
-      } else {
-        const incoming = (state.enemy.attack ?? 8 + state.enemy.level * 3) + Math.floor(turn / 2);
-        const mitigated = Math.max(1, Math.round(incoming * (1 - team.damageReduction)));
-        const damage = action === 'guard' ? Math.max(1, Math.floor(mitigated * 0.4)) : mitigated;
-        state.player.hp = Math.max(0, state.player.hp - damage);
-        state.logs.push({ turn, text: state.enemy.name + ' contra-ataca e causa ' + damage + ' de dano.', side: 'enemy' });
-        state.turn += 1;
-
-        if (state.player.hp <= 0) {
-          status = 'DEFEAT';
-          if (state.mission) {
-            await failMission(tx, character.id, state.mission.code);
-            state.logs.push({
-              turn,
-              text: 'Você recua. A missão continua disponível para uma nova tentativa.',
-              side: 'system',
-            });
-          } else {
-            state.logs.push({ turn, text: 'Você recua para se recuperar. O confronto terminou.', side: 'system' });
+          if (state.player.hp <= 0) {
+            status = 'DEFEAT';
+            if (state.mission) {
+              state.logs.push({
+                turn,
+                text: 'Você recua. A missão continua disponível para uma nova tentativa.',
+                side: 'system',
+              });
+            } else {
+              state.logs.push({ turn, text: 'Você recua para se recuperar. O confronto terminou.', side: 'system' });
+            }
           }
         }
-      }
 
-      state.logs = state.logs.slice(-12);
+        state.logs = state.logs.slice(-12);
 
-      const saved = await tx.combatBattle.update({
-        where: { id: battle.id },
-        data: { status, state: state as unknown as Prisma.InputJsonValue },
-      });
+        // Virada condicional: só a primeira finalização tira a batalha de
+        // ACTIVE — e com ela decide o desfecho (vitória ou derrota) quando
+        // dois `act` concorrentes calculam resultados diferentes do mesmo
+        // snapshot. A perdedora não reexecuta turno nem recompensa: com o
+        // isolamento rebaixado o `count` volta 0 e ela devolve o resultado
+        // existente; em Serializable ela é abortada com P2034 e o retry
+        // acima a leva ao mesmo replay.
+        const flipped = await tx.combatBattle.updateMany({
+          where: { id: battle.id, status: 'ACTIVE' },
+          data: { status, state: state as unknown as Prisma.InputJsonValue },
+        });
+        if (flipped.count === 0) {
+          const finished = await tx.combatBattle.findUnique({ where: { id: battle.id } });
+          if (!finished) throw new NotFoundException('Confronto não encontrado.');
+          return this.presentFinishedBattle(tx, finished, character);
+        }
 
-      return { battle: presentBattle(saved), character: updatedCharacter, reward };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        if (status === 'VICTORY') {
+          if (state.mission) {
+            // Missão: a recompensa vem do catálogo, nunca do treino padrão.
+            const completion = await completeMission(tx, character, state.mission.code, battle.id);
+
+            if (completion) {
+              reward = completion.rewards;
+              updatedCharacter = completion.character;
+              state.logs.push({ turn, text: describeRewards(completion), side: 'system' });
+            } else {
+              state.logs.push({
+                turn,
+                text: 'Esta missão já havia sido concluída; nenhuma recompensa adicional foi creditada.',
+                side: 'system',
+              });
+            }
+            // A linha da recompensa só existe depois de completeMission: grava
+            // o estado final da batalha já encerrada.
+            state.logs = state.logs.slice(-12);
+            await tx.combatBattle.update({
+              where: { id: battle.id },
+              data: { state: state as unknown as Prisma.InputJsonValue },
+            });
+          } else if (training) {
+            // Treino: a concessão é registrada antes de creditar, com a mesma
+            // chave de idempotência da missão. Se o registro já existe, a
+            // recompensa foi paga por uma tentativa anterior e não há novo
+            // crédito — devolve o registro existente.
+            const grant = await claimRewardGrant(tx, {
+              battleId: battle.id,
+              characterId: character.id,
+              kind: 'TRAINING',
+              experience: training.experience,
+              gold: training.gold,
+              items: [],
+            });
+            if ('existing' in grant) {
+              reward = grantedReward(grant.existing);
+              const fresh = await tx.character.findUnique({ where: { id: character.id } });
+              updatedCharacter = fresh ?? character;
+            } else {
+              const progression = applyExperience(character, training.experience);
+              reward = { ...training, items: [] };
+              updatedCharacter = await tx.character.update({
+                where: { id: character.id },
+                data: { ...progression, gold: { increment: training.gold } },
+              });
+            }
+          }
+        } else if (status === 'DEFEAT' && state.mission) {
+          await failMission(tx, character.id, state.mission.code);
+        }
+
+        const saved = await tx.combatBattle.findUnique({ where: { id: battle.id } });
+        if (!saved) throw new NotFoundException('Confronto não encontrado.');
+        return { battle: presentBattle(saved), character: updatedCharacter, reward };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }),
+    );
   }
 }

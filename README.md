@@ -69,6 +69,7 @@ docs/         # Documentação de arquitetura e decisões
 - **Esquadrão:** criação e gerenciamento de até 4 ninjas por jogador.
 - **Combate PvE por turnos:** batalhas contra inimigos com habilidades, turnos e recompensas.
 - **Um só confronto ativo:** índice único parcial no Postgres impede duas batalhas ativas do mesmo personagem, mesmo com requisições simultâneas; a tentativa perdedora recebe 409 e nada é gasto.
+- **Recompensa sem duplicata:** o encerramento da batalha é uma virada condicional no banco e cada batalha tem no máximo um registro de concessão; dois golpes finais simultâneos pagam uma só vez, e falhas de serialização são repetidas com backoff antes de virar 409.
 - **Missões:** aceitar, acompanhar e concluir missões com recompensas.
 - **Inventário e forja:** itens, equipamentos e evolução de armas.
 - **Talentos:** árvore de progressão do personagem.
@@ -110,6 +111,8 @@ Os eventos registrados são `REGISTERED`, `LOGIN_FAILED`, `LOGIN_SUCCEEDED`, `EM
 ## Combate e missões
 
 Um personagem só tem um confronto ativo por vez, e a garantia vive no banco: um índice único parcial no Postgres (`CombatBattle_characterId_active_key`, em `(characterId)` onde `status = 'ACTIVE'`) impede duas batalhas ativas mesmo quando duas requisições passam pela checagem em código ao mesmo tempo. O Prisma não expressa índices parciais, por isso a constraint vive em SQL na migration `20261204000002_single_active_combat`. A tentativa perdedora recebe 409 — "Você já tem um confronto ativo" quando o índice barra a criação, ou "Outra ação foi processada ao mesmo tempo. Tente novamente." quando a transação em Serializable é abortada antes — e a transação inteira é desfeita, sem gastar energia nem marcar a missão. Encerrar a batalha (vitória ou derrota) tira a linha do índice e libera o próximo confronto.
+
+A recompensa também não depende só do isolamento Serializable: encerrar a batalha é uma virada condicional `ACTIVE→VICTORY/DEFEAT` no banco, e cada batalha tem no máximo um registro em `RewardGrant` (`battleId` único, migration `20261204000003_reward_grant`), inserido na mesma transação que credita XP, ouro e itens. Dois golpes finais simultâneos pagam uma só vez — o perdedor devolve o resultado já registrado, sem novo crédito e sem 500. Se a transação for abortada por falha de serialização (P2034), o `act` tenta de novo com backoff curto (até 3 tentativas) e, persistindo a disputa, devolve 409. A recompensa de missão tem ainda uma segunda trava: o registro vira `ACTIVE→COMPLETED` com `updateMany` condicional antes de creditar.
 
 ## Testes
 

@@ -98,6 +98,7 @@ model Character {
   items        CharacterItem[]
   talents      CharacterTalent[]
   battles      CombatBattle[]
+  rewardGrants RewardGrant[]
 
   @@index([userId])
 }
@@ -169,6 +170,7 @@ model CombatBattle {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   character   Character @relation(fields: [characterId], references: [id], onDelete: Cascade)
+  rewardGrant RewardGrant?
 
   @@index([characterId, status])
   // Índice único parcial (Postgres) em (characterId) WHERE status = 'ACTIVE':
@@ -176,4 +178,30 @@ model CombatBattle {
   // 20261204000002_single_active_combat. É ele — e não só o findFirst em
   // código — que garante um só confronto ativo por personagem. Encerrar a
   // batalha (VICTORY/DEFEAT) tira a linha do índice e libera o próximo combate.
+}
+
+/**
+ * Concessão de recompensa de uma batalha (issue #23): a recompensa de missão
+ * ou treino era concedida dentro de uma transação Serializable sem nenhuma
+ * garantia no banco, então uma finalização repetida (retry, duplo clique,
+ * dois `act` concorrentes) podia pagar 2×. Cada batalha tem no máximo um
+ * registro aqui — `battleId` é único — e ele é inserido na mesma transação
+ * que credita a recompensa, então a segunda tentativa encontra o registro e
+ * não credita de novo. É também a prova do que foi pago, para o replay
+ * idempotente de um `act` que perdeu a corrida.
+ */
+model RewardGrant {
+  id          String       @id @default(cuid())
+  battleId    String       @unique
+  characterId String
+  kind        String       @db.VarChar(16) // MISSION | TRAINING
+  missionCode String?      @db.VarChar(40)
+  experience  Int
+  gold        Int
+  items       Json         @default("[]")
+  createdAt   DateTime     @default(now())
+  battle      CombatBattle @relation(fields: [battleId], references: [id], onDelete: Cascade)
+  character   Character    @relation(fields: [characterId], references: [id], onDelete: Cascade)
+
+  @@index([characterId, createdAt])
 }

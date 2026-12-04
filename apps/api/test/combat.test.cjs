@@ -8,6 +8,11 @@ const {
   mapActiveCombatConflict,
 } = require('../dist/combat/single-active-combat');
 
+const {
+  isSerializationFailure,
+  withSerializableRetry,
+} = require('../dist/combat/serializable-retry');
+
 function prismaError(code) {
   const error = new Error(`erro do Prisma ${code}`);
   error.code = code;
@@ -46,4 +51,53 @@ test('other errors pass through untouched', () => {
   assert.equal(isActiveCombatConflict(null), false);
   assert.equal(isActiveCombatConflict(undefined), false);
   assert.throws(() => mapActiveCombatConflict(new Error('banco indisponível')), /banco indisponível/);
+});
+
+test('P2034 and 40001 are serialization failures, other errors are not', () => {
+  assert.equal(isSerializationFailure(prismaError('P2034')), true);
+  assert.equal(isSerializationFailure(prismaError('40001')), true);
+  assert.equal(isSerializationFailure(prismaError('P2002')), false);
+  assert.equal(isSerializationFailure(new Error('banco indisponível')), false);
+  assert.equal(isSerializationFailure(null), false);
+  assert.equal(isSerializationFailure(undefined), false);
+});
+
+test('a serialization failure is retried and the next attempt wins', async () => {
+  let calls = 0;
+  const result = await withSerializableRetry(async () => {
+    calls += 1;
+    if (calls === 1) throw prismaError('P2034');
+    return 'vitória';
+  });
+  assert.equal(result, 'vitória');
+  assert.equal(calls, 2);
+});
+
+test('a persistent serialization failure becomes a 409, not a 500', async () => {
+  let calls = 0;
+  await assert.rejects(
+    withSerializableRetry(async () => {
+      calls += 1;
+      throw prismaError('P2034');
+    }),
+    (error) => {
+      assert.equal(error.getStatus?.(), 409);
+      assert.equal(error.message, CONCURRENT_ACTION_MESSAGE);
+      assert.doesNotMatch(error.message, /P2034/);
+      return true;
+    },
+  );
+  assert.equal(calls, 3, 'uma tentativa mais dois retries');
+});
+
+test('a non-serialization error is not retried', async () => {
+  let calls = 0;
+  await assert.rejects(
+    withSerializableRetry(async () => {
+      calls += 1;
+      throw new Error('banco indisponível');
+    }),
+    /banco indisponível/,
+  );
+  assert.equal(calls, 1);
 });
