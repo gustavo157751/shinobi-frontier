@@ -3,6 +3,7 @@ import { ConnectedSocket, MessageBody, OnGatewayConnection, OnGatewayDisconnect,
 import { JwtService } from '@nestjs/jwt';
 import { Server, Socket } from 'socket.io';
 import { readSessionCookie } from '../auth/account.util';
+import { AuthService } from '../auth/auth.service';
 import { JWT_ALGORITHM } from '../auth/jwt-secret';
 import { PresenceService, PresenceSnapshot } from './presence.service';
 import { WsThrottle, WsThrottleEvent } from './ws-throttle';
@@ -12,14 +13,18 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
  @WebSocketServer() server:Server;
  private logger=new Logger(RealtimeGateway.name);
  private readonly wsThrottle = new WsThrottle();
- constructor(private jwt:JwtService,private presence:PresenceService){}
+ constructor(private jwt:JwtService,private presence:PresenceService,private auth:AuthService){}
 
  async handleConnection(client:Socket){
   try {
-   const token=<redacted>(client.handshake.headers.cookie);
+   const token=readSessionCookie(client.handshake.headers.cookie);
    if(!token) throw new Error('missing session cookie');
-   const payload=await this.jwt.verifyAsync<{sub:string}>(token, { algorithms: [JWT_ALGORITHM] });
-   if(typeof payload.sub!==string||!payload.sub) throw new Error('invalid session token');
+   const payload=await this.jwt.verifyAsync<{sub:string;jti?:string;tv?:number}>(token, { algorithms: [JWT_ALGORITHM] });
+   if(typeof payload.sub!== 'string' || !payload.sub) throw new Error('invalid session token');
+   // Sessão revogada no logout ou invalidada na troca de senha não entra
+   // no mundo, mesmo antes de expirar. A verificação de status da conta
+   // no socket continua pendente (issue #25).
+   if(!(await this.auth.validateSession(payload.sub,payload.jti,payload.tv))) throw new Error('revoked session');
    client.data.userId=payload.sub;
    const snapshot=await this.presence.join(payload.sub,client.id);
    client.emit('session:ready',{userId:payload.sub,online:snapshot.online});

@@ -25,6 +25,7 @@ model User {
   id              String              @id @default(cuid())
   email           String              @unique @db.VarChar(254)
   passwordHash    String              @db.VarChar(255)
+  tokenVersion    Int                 @default(0)
   status          AccountStatus       @default(ACTIVE)
   emailVerifiedAt DateTime?
   lastLoginAt     DateTime?
@@ -34,6 +35,7 @@ model User {
   characters      Character[]
   auditEvents     AccountAuditEvent[]
   verificationTokens EmailVerificationToken[]
+  passwordResetTokens PasswordResetToken[]
 
   @@index([status, createdAt])
 }
@@ -50,6 +52,18 @@ model AccountAuditEvent {
 }
 
 model EmailVerificationToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique @db.VarChar(64)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model PasswordResetToken {
   id        String   @id @default(cuid())
   userId    String
   tokenHash String   @unique @db.VarChar(64)
@@ -106,7 +120,7 @@ model CharacterNinja {
   stars       Int       @default(1)
   position    Int?
   character   Character @relation(fields: [characterId], references: [id], onDelete: Cascade)
-  ninja       Ninja     @relation(fields: [ninjaId], references: [id])
+  ninja       Ninja     @relation(fields: [characterId], references: [id])
 
   @@unique([characterId, ninjaId])
 }

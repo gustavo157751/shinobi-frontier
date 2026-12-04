@@ -14,6 +14,7 @@ const account = {
   id: 'user-1',
   email: 'aoi@example.com',
   passwordHash: 'bcrypt-hash',
+  tokenVersion: 0,
   status: AccountStatus.ACTIVE,
   emailVerifiedAt: null,
   lastLoginAt: null,
@@ -25,8 +26,12 @@ const account = {
 let tx;
 let prisma;
 let jwt;
+let signedPayload;
 let verification;
 let verificationRequests;
+let revocation;
+let revoked;
+let passwordReset;
 let service;
 
 beforeEach(() => {
@@ -46,16 +51,35 @@ beforeEach(() => {
   prisma = {
     user: { findUnique: async () => null },
     character: { findUnique: async () => null },
+    accountAuditEvent: { create: async () => ({}) },
     $transaction: async (callback) => callback(tx),
   };
-  jwt = { sign: (payload) => `signed-${payload.sub}` };
+  signedPayload = null;
+  jwt = {
+    sign: (payload) => {
+      signedPayload = payload;
+      return `signed-${payload.sub}`;
+    },
+    decode: () => null,
+  };
   verificationRequests = [];
   verification = {
     requestVerification: async (userId, email) => {
       verificationRequests.push({ userId, email });
     },
   };
-  service = new AuthService(prisma, jwt, verification);
+  revoked = [];
+  revocation = {
+    revoke: async (jti, ttlMs) => {
+      revoked.push({ jti, ttlMs });
+    },
+    isRevoked: async (jti) => revoked.some((entry) => entry.jti === jti),
+  };
+  passwordReset = {
+    requestReset: async () => {},
+    resetPassword: async () => ({ userId: 'user-1' }),
+  };
+  service = new AuthService(prisma, jwt, verification, revocation, passwordReset);
 });
 
 test('register normalizes email, stores a hash, audits creation and returns no session', async () => {
@@ -135,6 +159,17 @@ test('login normalizes email, updates last login, audits success, and omits priv
   assert.equal(JSON.stringify(result).includes('aoi@example.com'), false);
 });
 
+test('login assina o token com jti e com a versão atual do token', async () => {
+  prisma.user.findUnique = async () => ({ ...account, emailVerifiedAt: date, tokenVersion: 2 });
+
+  const result = await service.login({ email: 'aoi@example.com', password: 'correct-horse-battery' });
+
+  assert.equal(signedPayload.sub, 'user-1');
+  assert.match(signedPayload.jti, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.equal(signedPayload.tv, 2);
+  assert.equal(result.accessToken, 'signed-user-1');
+});
+
 test('denies login with correct password when the email is not verified', async () => {
   prisma.user.findUnique = async () => account;
   let transactions = 0;
@@ -163,4 +198,86 @@ test('denies login for suspended accounts', async () => {
     service.login({ email: 'aoi@example.com', password: 'correct-horse-battery' }),
     (error) => error.getStatus() === 401,
   );
+});
+
+test('logout revoga o jti até a expiração do token e audita LOGOUT', async () => {
+  let auditData;
+  prisma.accountAuditEvent.create = async ({ data }) => { auditData = data; return {}; };
+  const expSeconds = Math.floor(Date.now() / 1000) + 3600;
+
+  await service.logout('user-1', 'jti-1', expSeconds);
+
+  assert.equal(revoked.length, 1);
+  assert.equal(revoked[0].jti, 'jti-1');
+  assert.ok(revoked[0].ttlMs > 0 && revoked[0].ttlMs <= 3600_000);
+  assert.deepEqual(auditData, { userId: 'user-1', event: 'LOGOUT' });
+});
+
+test('logout sem jti só audita, sem revogar nada', async () => {
+  await service.logout('user-1');
+  assert.equal(revoked.length, 0);
+});
+
+test('changePassword recusa senha atual incorreta sem tocar no banco', async () => {
+  prisma.user.findUnique = async () => ({ ...account, emailVerifiedAt: date });
+  let transactions = 0;
+  prisma.$transaction = async (callback) => { transactions += 1; return callback(tx); };
+  const originalCompare = bcrypt.compare;
+  bcrypt.compare = async () => false;
+  try {
+    await assert.rejects(
+      service.changePassword('user-1', { currentPassword: 'senha-errada-123', newPassword: 'nova-senha-12345' }),
+      (error) => error.getStatus() === 401,
+    );
+  } finally {
+    bcrypt.compare = originalCompare;
+  }
+  assert.equal(transactions, 0);
+  assert.equal(revoked.length, 0);
+});
+
+test('changePassword troca a senha, invalida sessões e revoga o token atual', async () => {
+  prisma.user.findUnique = async () => ({ ...account, emailVerifiedAt: date, tokenVersion: 0 });
+  let updated;
+  let auditData;
+  tx.user.update = async (query) => { updated = query; return { ...account }; };
+  tx.accountAuditEvent.create = async ({ data }) => { auditData = data; return {}; };
+  const originalCompare = bcrypt.compare;
+  bcrypt.compare = async (plain) => plain === 'correct-horse-battery';
+  try {
+    const result = await service.changePassword(
+      'user-1',
+      { currentPassword: 'correct-horse-battery', newPassword: 'nova-senha-12345' },
+      'jti-atual',
+      Math.floor(Date.now() / 1000) + 3600,
+    );
+    assert.deepEqual(result, { ok: true });
+  } finally {
+    bcrypt.compare = originalCompare;
+  }
+  assert.equal(updated.where.id, 'user-1');
+  assert.equal(updated.data.passwordHash, 'bcrypt-hash');
+  assert.deepEqual(updated.data.tokenVersion, { increment: 1 });
+  assert.deepEqual(auditData, { userId: 'user-1', event: 'PASSWORD_CHANGED' });
+  assert.equal(revoked.length, 1);
+  assert.equal(revoked[0].jti, 'jti-atual');
+});
+
+test('validateSession rejeita jti revogado e versão de token antiga', async () => {
+  prisma.user.findUnique = async () => ({ tokenVersion: 1 });
+
+  assert.equal(await service.validateSession('user-1', 'jti-1', 1), true);
+  assert.equal(await service.validateSession('user-1', 'jti-1', 0), false);
+  revoked.push({ jti: 'jti-1', ttlMs: 60_000 });
+  assert.equal(await service.validateSession('user-1', 'jti-1', 1), false);
+
+  prisma.user.findUnique = async () => null;
+  assert.equal(await service.validateSession('user-1', undefined, 0), false);
+});
+
+test('decodeSession extrai sub, jti e exp sem verificar a assinatura', async () => {
+  jwt.decode = (token) => (token === 'token-valido' ? { sub: 'user-1', jti: 'jti-9', exp: 123 } : null);
+
+  assert.deepEqual(service.decodeSession('token-valido'), { sub: 'user-1', jti: 'jti-9', tv: undefined, exp: 123 });
+  assert.equal(service.decodeSession('token-invalido'), null);
 });

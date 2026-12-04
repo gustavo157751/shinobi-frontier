@@ -19,3 +19,15 @@ export class ResendVerificationDto {
  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
  @IsEmail() @Length(1, 254) email: string;
 }
+export class ChangePasswordDto {
+ @IsString() @Length(10,72) currentPassword: string;
+ @IsString() @Length(10,72) newPassword: string;
+}
+export class RequestPasswordResetDto {
+ @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+ @IsEmail() @Length(1, 254) email: string;
+}
+export class ResetPasswordDto {
+ @IsString() @Length(64, 64) @Matches(/^[0-9a-fA-F]{64}$/) token: string;
+ @IsString() @Length(10,72) newPassword: string;
+}

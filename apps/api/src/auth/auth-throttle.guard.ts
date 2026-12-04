@@ -6,10 +6,16 @@ import {
   LOGIN_ATTEMPT_LIMIT,
   LOGIN_ATTEMPT_WINDOW_MS,
   LOGIN_IP_ATTEMPT_LIMIT,
+  PASSWORD_CHANGE_ATTEMPT_LIMIT,
+  PASSWORD_CHANGE_ATTEMPT_WINDOW_MS,
   REGISTER_ATTEMPT_LIMIT,
   REGISTER_ATTEMPT_WINDOW_MS,
   RESEND_ATTEMPT_LIMIT,
   RESEND_ATTEMPT_WINDOW_MS,
+  RESET_CONFIRM_ATTEMPT_LIMIT,
+  RESET_CONFIRM_ATTEMPT_WINDOW_MS,
+  RESET_REQUEST_ATTEMPT_LIMIT,
+  RESET_REQUEST_ATTEMPT_WINDOW_MS,
   VERIFY_ATTEMPT_LIMIT,
   VERIFY_ATTEMPT_WINDOW_MS,
   authThrottleKey,
@@ -17,7 +23,7 @@ import {
 
 export const AUTH_THROTTLE_KIND_KEY = 'auth-throttle-kind';
 
-export type AuthThrottleKind = 'login' | 'register' | 'verify' | 'resend';
+export type AuthThrottleKind = 'login' | 'register' | 'verify' | 'resend' | 'password-change' | 'reset-request' | 'reset-confirm';
 
 /** Marca o handler com o tipo de limite a aplicar. */
 export const AuthThrottle = (kind: AuthThrottleKind) => SetMetadata(AUTH_THROTTLE_KIND_KEY, kind);
@@ -78,7 +84,13 @@ export class AuthThrottleGuard implements CanActivate {
           ? { limit: REGISTER_ATTEMPT_LIMIT, windowMs: REGISTER_ATTEMPT_WINDOW_MS }
           : kind === 'verify'
             ? { limit: VERIFY_ATTEMPT_LIMIT, windowMs: VERIFY_ATTEMPT_WINDOW_MS }
-            : { limit: RESEND_ATTEMPT_LIMIT, windowMs: RESEND_ATTEMPT_WINDOW_MS };
+            : kind === 'password-change'
+              ? { limit: PASSWORD_CHANGE_ATTEMPT_LIMIT, windowMs: PASSWORD_CHANGE_ATTEMPT_WINDOW_MS }
+              : kind === 'reset-request'
+                ? { limit: RESET_REQUEST_ATTEMPT_LIMIT, windowMs: RESET_REQUEST_ATTEMPT_WINDOW_MS }
+                : kind === 'reset-confirm'
+                  ? { limit: RESET_CONFIRM_ATTEMPT_LIMIT, windowMs: RESET_CONFIRM_ATTEMPT_WINDOW_MS }
+                  : { limit: RESEND_ATTEMPT_LIMIT, windowMs: RESEND_ATTEMPT_WINDOW_MS };
     const check = this.throttle.checkAttempt(key, limit, windowMs);
     if (!check.allowed) this.deny(response, check.retryAfterSeconds);
 

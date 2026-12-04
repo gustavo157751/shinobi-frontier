@@ -7,7 +7,9 @@ import { AuthThrottleGuard } from './auth-throttle.guard';
 import { AuthThrottleService } from './auth-throttle.service';
 import { EmailVerificationService } from './email-verification.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
-import { LogVerificationMailer, VERIFICATION_MAILER } from './mailer';
+import { LogVerificationMailer, PASSWORD_RESET_MAILER, VERIFICATION_MAILER } from './mailer';
+import { PasswordResetService } from './password-reset.service';
+import { SessionRevocationService } from './session-revocation.service';
 import { TrustedFrontendGuard } from './trusted-frontend.guard';
 import { JWT_ALGORITHM, resolveJwtSecret } from './jwt-secret';
 
@@ -34,10 +36,13 @@ import { JWT_ALGORITHM, resolveJwtSecret } from './jwt-secret';
     AuthThrottleService,
     AuthThrottleGuard,
     EmailVerificationService,
+    PasswordResetService,
+    SessionRevocationService,
     { provide: VERIFICATION_MAILER, useClass: LogVerificationMailer },
+    { provide: PASSWORD_RESET_MAILER, useClass: LogVerificationMailer },
     JwtAuthGuard,
     TrustedFrontendGuard,
   ],
-  exports: [AuthService, AuthThrottleService, EmailVerificationService, JwtModule, JwtAuthGuard, TrustedFrontendGuard],
+  exports: [AuthService, AuthThrottleService, EmailVerificationService, PasswordResetService, SessionRevocationService, JwtModule, JwtAuthGuard, TrustedFrontendGuard],
 })
 export class AuthModule {}
