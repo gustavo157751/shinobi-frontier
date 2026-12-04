@@ -22,6 +22,12 @@ function createFakeRedisClient() {
   const store = new Map();
   return {
     store,
+    // Avança o relógio do Redis falso junto com o `now` injetado no serviço:
+    // sem isso, o TTL do Redis usaria o relógio real e o jti nunca
+    // expiraria dentro do teste, mesmo com o `now` avançado.
+    advance(ms) {
+      for (const entry of store.values()) entry.expiresAt -= ms;
+    },
     async set(key, value, mode, ttlMs) {
       assert.equal(mode, 'PX');
       store.set(key, { value, expiresAt: Date.now() + ttlMs });
@@ -67,6 +73,9 @@ test('revoke com TTL expirado não revoga nada, e jti expirado volta a valer', a
   assert.equal(client.store.has(`${REVOKED_TOKEN_KEY_PREFIX}jti-2`), false);
 
   await service.revoke('jti-3', 60_000, now);
+  // O `now` injetado só move o mapa em memória; o TTL do Redis precisa
+  // avançar junto, senão a chave continuaria viva no relógio real.
+  client.advance(60_001);
   assert.equal(await service.isRevoked('jti-3', now + 60_001), false);
 });
 
