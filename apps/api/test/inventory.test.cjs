@@ -80,6 +80,25 @@ beforeEach(() => {
         row.quantity -= data.quantity.decrement;
         return row;
       },
+      // Como o Prisma real: só decrementa quando a guarda de quantidade
+      // passa, e devolve o count para o chamador checar (issue #24).
+      updateMany: async ({ where, data }) => {
+        const row = [...state.items.values()].find((entry) => entry.id === where.id);
+        if (!row) return { count: 0 };
+        if (where.quantity?.gte !== undefined && row.quantity < where.quantity.gte) return { count: 0 };
+        row.quantity -= data.quantity.decrement;
+        return { count: 1 };
+      },
+      deleteMany: async ({ where }) => {
+        let count = 0;
+        for (const [code, row] of state.items) {
+          if (row.id === where.id && row.quantity === where.quantity) {
+            state.items.delete(code);
+            count += 1;
+          }
+        }
+        return { count };
+      },
     },
   };
 
@@ -166,6 +185,41 @@ test('using the last unit deletes the row', async () => {
 
   assert.equal(result.item.remaining, 0);
   assert.equal(state.items.has('HERBAL_TONIC'), false);
+});
+
+test('using two different tonics in sequence restores both (issue #24)', async () => {
+  seed('HERBAL_TONIC', 1);
+  seed('EMBER_RATION', 1);
+  state.character.energy = 50;
+
+  const first = await service.use('user-1', 'HERBAL_TONIC');
+  assert.equal(first.restored, 20);
+  assert.equal(first.character.energy, 70);
+
+  // HERBAL_TONIC +20 e EMBER_RATION +35: 50 + 20 + 35 passa de 100 e o
+  // segundo uso só restaura o que falta para o teto, sem perder nada.
+  const second = await service.use('user-1', 'EMBER_RATION');
+  assert.equal(second.restored, 30);
+  assert.equal(second.character.energy, MAX_ENERGY);
+  assert.equal(state.items.has('HERBAL_TONIC'), false);
+  assert.equal(state.items.has('EMBER_RATION'), false);
+});
+
+test('concurrent consumption of the last unit is rejected with 409 (issue #24)', async () => {
+  seed('HERBAL_TONIC', 1);
+  state.character.energy = 10;
+
+  // Simula a segunda tentativa concorrente: entre a leitura e o consumo,
+  // a unidade já sumiu, então o decremento condicional volta count 0.
+  const original = prisma.characterItem.updateMany;
+  prisma.characterItem.updateMany = async () => ({ count: 0 });
+  try {
+    await assert.rejects(service.use('user-1', 'HERBAL_TONIC'), (error) => error.getStatus() === 409);
+  } finally {
+    prisma.characterItem.updateMany = original;
+  }
+
+  assert.equal(state.items.get('HERBAL_TONIC').quantity, 1, 'uso recusado não consome');
 });
 
 test('using rejects unknown, missing, material and full-energy items', async () => {
