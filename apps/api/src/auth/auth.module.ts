@@ -3,6 +3,8 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { AuthThrottleGuard } from './auth-throttle.guard';
+import { AuthThrottleService } from './auth-throttle.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { TrustedFrontendGuard } from './trusted-frontend.guard';
 import { JWT_ALGORITHM, resolveJwtSecret } from './jwt-secret';
@@ -25,7 +27,7 @@ import { JWT_ALGORITHM, resolveJwtSecret } from './jwt-secret';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtAuthGuard, TrustedFrontendGuard],
-  exports: [AuthService, JwtModule, JwtAuthGuard, TrustedFrontendGuard],
+  providers: [AuthService, AuthThrottleService, AuthThrottleGuard, JwtAuthGuard, TrustedFrontendGuard],
+  exports: [AuthService, AuthThrottleService, JwtModule, JwtAuthGuard, TrustedFrontendGuard],
 })
 export class AuthModule {}

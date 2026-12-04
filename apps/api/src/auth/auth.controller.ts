@@ -10,8 +10,11 @@ import {
 import { AuthService } from './auth.service';
 import {
   SESSION_COOKIE_NAME,
+  normalizeEmail,
   sessionCookieOptions,
 } from './account.util';
+import { AuthThrottle, AuthThrottleGuard, ClientRequest, requestClientIp } from './auth-throttle.guard';
+import { authThrottleKey } from './auth-throttle.service';
 import { LoginDto, RegisterDto } from './dto';
 import { AuthenticatedRequest, JwtAuthGuard } from './jwt-auth.guard';
 import { TrustedFrontendGuard } from './trusted-frontend.guard';
@@ -33,6 +36,8 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Post('register')
+  @UseGuards(AuthThrottleGuard)
+  @AuthThrottle('register')
   async register(
     @Body() dto: RegisterDto,
     @Res({ passthrough: true }) response: SessionResponse,
@@ -41,11 +46,15 @@ export class AuthController {
   }
 
   @Post('login')
+  @UseGuards(AuthThrottleGuard)
+  @AuthThrottle('login')
   async login(
     @Body() dto: LoginDto,
+    @Req() request: ClientRequest,
     @Res({ passthrough: true }) response: SessionResponse,
   ) {
-    return this.setSessionCookie(response, await this.auth.login(dto));
+    const key = authThrottleKey('login', requestClientIp(request), normalizeEmail(dto.email));
+    return this.setSessionCookie(response, await this.auth.login(dto, key));
   }
 
   @Get('me')
