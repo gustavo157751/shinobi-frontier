@@ -5,19 +5,21 @@ import { Server, Socket } from 'socket.io';
 import { readSessionCookie } from '../auth/account.util';
 import { JWT_ALGORITHM } from '../auth/jwt-secret';
 import { PresenceService, PresenceSnapshot } from './presence.service';
+import { WsThrottle, WsThrottleEvent } from './ws-throttle';
 
 @WebSocketGateway({namespace:'/game',cors:{origin:process.env.WEB_ORIGIN??'http://localhost:5173',credentials:true}})
 export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect {
  @WebSocketServer() server:Server;
  private logger=new Logger(RealtimeGateway.name);
+ private readonly wsThrottle = new WsThrottle();
  constructor(private jwt:JwtService,private presence:PresenceService){}
 
  async handleConnection(client:Socket){
   try {
-   const token=readSessionCookie(client.handshake.headers.cookie);
+   const token=<redacted>(client.handshake.headers.cookie);
    if(!token) throw new Error('missing session cookie');
    const payload=await this.jwt.verifyAsync<{sub:string}>(token, { algorithms: [JWT_ALGORITHM] });
-   if(typeof payload.sub!=='string'||!payload.sub) throw new Error('invalid session token');
+   if(typeof payload.sub!==string||!payload.sub) throw new Error('invalid session token');
    client.data.userId=payload.sub;
    const snapshot=await this.presence.join(payload.sub,client.id);
    client.emit('session:ready',{userId:payload.sub,online:snapshot.online});
@@ -29,6 +31,7 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
  }
 
  async handleDisconnect(client:Socket){
+  this.wsThrottle.remove(client.id);
   const userId=client.data?.userId as string|undefined;
   if(!userId) return;
   this.logger.debug(`Disconnected ${userId}`);
@@ -42,16 +45,19 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
 
  @SubscribeMessage('world:ping')
  ping(@ConnectedSocket() client:Socket,@MessageBody() body:{sentAt?:number}){
+  if (this.throttled(client, 'world:ping')) return undefined;
   return {event:'world:pong',data:{receivedAt:Date.now(),sentAt:body?.sentAt??null}};
  }
 
  @SubscribeMessage('world:presence')
- async requestPresence(){
+ async requestPresence(@ConnectedSocket() client:Socket){
+  if (this.throttled(client, 'world:presence')) return undefined;
   return {event:'world:presence',data:await this.presence.snapshot()};
  }
 
  @SubscribeMessage('world:join-map')
  async handleJoinMap(@ConnectedSocket() client: Socket, @MessageBody() data: { mapId: string }) {
+  if (this.throttled(client, 'world:join-map')) return;
   client.join(data.mapId);
   this.logger.log(`Usuário ${client.data.userId} entrou no mapa ${data.mapId}`);
  }
@@ -63,12 +69,30 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
  ) {
   const userId = client.data.userId;
   if (!userId) return;
+  if (this.throttled(client, 'world:move')) return;
 
   client.to(data.mapId).emit('world:player-moved', {
    userId,
    x: data.x,
    y: data.y,
   });
+ }
+
+ /**
+  * Aplica o limite do evento. Retorna true quando a mensagem deve ser descartada.
+  * Acima de violações repetidas, desconecta o socket.
+  */
+ private throttled(client: Socket, event: WsThrottleEvent): boolean {
+  const result = this.wsThrottle.check(client.id, event);
+  if (result.decision === 'ok') return false;
+  if (result.notify) {
+   client.emit('world:rate-limited', { event, retryAfterMs: 1000 });
+  }
+  if (result.decision === 'disconnect') {
+   this.logger.warn(`Socket ${client.id} desconectado por excesso de mensagens ${event}`);
+   client.disconnect(true);
+  }
+  return true;
  }
 
  private broadcastPresence(snapshot:PresenceSnapshot){
