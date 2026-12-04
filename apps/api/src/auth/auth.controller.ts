@@ -11,11 +11,20 @@ import { AuthService } from './auth.service';
 import {
   SESSION_COOKIE_NAME,
   normalizeEmail,
+  readSessionCookie,
   sessionCookieOptions,
 } from './account.util';
 import { AuthThrottle, AuthThrottleGuard, ClientRequest, requestClientIp } from './auth-throttle.guard';
 import { authThrottleKey } from './auth-throttle.service';
-import { LoginDto, RegisterDto, ResendVerificationDto, VerifyEmailDto } from './dto';
+import {
+  ChangePasswordDto,
+  LoginDto,
+  RegisterDto,
+  RequestPasswordResetDto,
+  ResetPasswordDto,
+  ResendVerificationDto,
+  VerifyEmailDto,
+} from './dto';
 import { AuthenticatedRequest, JwtAuthGuard } from './jwt-auth.guard';
 import { EmailVerificationService } from './email-verification.service';
 import { TrustedFrontendGuard } from './trusted-frontend.guard';
@@ -65,10 +74,73 @@ export class AuthController {
     return this.auth.current(request.user.sub);
   }
 
+  /**
+   * Encerra a sessão de verdade: o token atual entra na denylist e o
+   * cookie é limpo. Nunca falha — sem cookie ou com token inválido ou
+   * expirado, só o cookie é limpo.
+   */
   @Post('logout')
-  logout(@Res({ passthrough: true }) response: SessionResponse) {
+  async logout(
+    @Req() request: ClientRequest,
+    @Res({ passthrough: true }) response: SessionResponse,
+  ) {
     const { maxAge: _maxAge, ...cookieOptions } = sessionCookieOptions();
     response.clearCookie(SESSION_COOKIE_NAME, cookieOptions);
+    const cookieHeader = request.headers?.cookie;
+    const cookie = Array.isArray(cookieHeader) ? cookieHeader.join('; ') : cookieHeader;
+    const rawToken = cookie ? readSessionCookie(cookie) : null;
+    if (rawToken) {
+      const session = this.auth.decodeSession(rawToken);
+      if (session?.sub) {
+        try {
+          await this.auth.logout(session.sub, session.jti, session.exp);
+        } catch {
+          // A revogação é melhor esforço; o cookie já foi limpo.
+        }
+      }
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Troca a senha da conta autenticada. Invalida todas as sessões,
+   * incluindo a atual: o cookie é limpo e é preciso entrar novamente.
+   */
+  @Post('password/change')
+  @UseGuards(JwtAuthGuard, AuthThrottleGuard)
+  @AuthThrottle('password-change')
+  async changePassword(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: ChangePasswordDto,
+    @Res({ passthrough: true }) response: SessionResponse,
+  ) {
+    await this.auth.changePassword(request.user.sub, dto, request.user.jti, request.user.exp);
+    const { maxAge: _maxAge, ...cookieOptions } = sessionCookieOptions();
+    response.clearCookie(SESSION_COOKIE_NAME, cookieOptions);
+    return { ok: true };
+  }
+
+  /**
+   * Pede o link de redefinição de senha. Responde sucesso sempre, mesmo
+   * para e-mail inexistente, para não revelar se a conta existe.
+   */
+  @Post('password/reset/request')
+  @UseGuards(AuthThrottleGuard)
+  @AuthThrottle('reset-request')
+  async requestPasswordReset(@Body() dto: RequestPasswordResetDto) {
+    await this.auth.requestPasswordReset(dto.email);
+    return { ok: true };
+  }
+
+  /**
+   * Confirma o link de redefinição e troca a senha. Não cria sessão:
+   * depois de redefinir, é preciso entrar com a nova senha.
+   */
+  @Post('password/reset/confirm')
+  @UseGuards(AuthThrottleGuard)
+  @AuthThrottle('reset-confirm')
+  async confirmPasswordReset(@Body() dto: ResetPasswordDto) {
+    await this.auth.confirmPasswordReset(dto);
     return { ok: true };
   }
 

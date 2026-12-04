@@ -5,6 +5,11 @@ export interface VerificationEmail {
   verifyUrl: string;
 }
 
+export interface PasswordResetEmail {
+  to: string;
+  resetUrl: string;
+}
+
 /**
  * Envio do e-mail de verificação, desacoplado do restante do fluxo.
  *
@@ -19,6 +24,18 @@ export interface VerificationMailer {
 export const VERIFICATION_MAILER = 'VERIFICATION_MAILER';
 
 /**
+ * Envio do e-mail de redefinição de senha, no mesmo padrão da verificação:
+ * sem provedor configurado, o remetente padrão só registra o link no log
+ * em desenvolvimento. Implemente `PasswordResetMailer` com SMTP/SES e
+ * troque o provider em `AuthModule` para enviar de verdade.
+ */
+export interface PasswordResetMailer {
+  sendPasswordResetEmail(email: PasswordResetEmail): Promise<void>;
+}
+
+export const PASSWORD_RESET_MAILER = 'PASSWORD_RESET_MAILER';
+
+/**
  * Remetente padrão: não envia nada de verdade.
  *
  * Em desenvolvimento/teste, registra o link no log para que o fluxo possa
@@ -27,7 +44,7 @@ export const VERIFICATION_MAILER = 'VERIFICATION_MAILER';
  * registro do erro no log é o sinal de que falta configurar o provedor.
  */
 @Injectable()
-export class LogVerificationMailer implements VerificationMailer {
+export class LogVerificationMailer implements VerificationMailer, PasswordResetMailer {
   private readonly logger = new Logger(LogVerificationMailer.name);
 
   async sendVerificationEmail({ to, verifyUrl }: VerificationEmail): Promise<void> {
@@ -40,5 +57,17 @@ export class LogVerificationMailer implements VerificationMailer {
     }
     // Somente desenvolvimento/teste. Nunca registre o link em produção.
     this.logger.warn(`[DEV] Link de verificação para ${to}: ${verifyUrl}`);
+  }
+
+  async sendPasswordResetEmail({ to, resetUrl }: PasswordResetEmail): Promise<void> {
+    if (process.env.NODE_ENV === 'production') {
+      this.logger.error(
+        'Provedor de e-mail não configurado: link de redefinição de senha não enviado. ' +
+          'Configure um provedor (SMTP/SES) antes de depender da redefinição em produção.',
+      );
+      return;
+    }
+    // Somente desenvolvimento/teste. Nunca registre o link em produção.
+    this.logger.warn(`[DEV] Link de redefinição de senha para ${to}: ${resetUrl}`);
   }
 }

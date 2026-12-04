@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -9,11 +11,20 @@ import { AccountStatus, Prisma } from '@prisma/client';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service';
-import { LoginDto, RegisterDto } from './dto';
-import { normalizeEmail, toPublicAccount } from './account.util';
+import { ChangePasswordDto, LoginDto, RegisterDto, ResetPasswordDto } from './dto';
+import { SESSION_DURATION_MS, normalizeEmail, toPublicAccount } from './account.util';
 import { refreshEnergy } from '../character/energy';
 import { AuthThrottleService } from './auth-throttle.service';
 import { EmailVerificationService } from './email-verification.service';
+import { PasswordResetService } from './password-reset.service';
+import { SessionRevocationService } from './session-revocation.service';
+
+export type SessionPayload = {
+  sub: string;
+  jti?: string;
+  tv?: number;
+  exp?: number;
+};
 
 @Injectable()
 export class AuthService {
@@ -23,6 +34,8 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly verification: EmailVerificationService,
+    private readonly revocation: SessionRevocationService,
+    private readonly passwordReset: PasswordResetService,
     private readonly throttle?: AuthThrottleService,
   ) {}
 
@@ -144,7 +157,9 @@ export class AuthService {
     this.throttle?.recordSuccess(throttleKey);
 
     return {
-      accessToken: this.jwt.sign({ sub: user.id }),
+      // `jti` identifica esta sessão para revogação no logout; `tv` é a
+      // versão do token da conta, invalidada na troca/redefinição de senha.
+      accessToken: this.jwt.sign({ sub: user.id, jti: randomUUID(), tv: user.tokenVersion ?? 0 }),
       user: toPublicAccount(account),
       character: user.characters[0] ? await refreshEnergy(this.prisma, user.characters[0]) : null,
     };
@@ -172,6 +187,103 @@ export class AuthService {
       user: toPublicAccount(user),
       character: user.characters[0] ? await refreshEnergy(this.prisma, user.characters[0]) : null,
     };
+  }
+
+  /**
+   * Decodifica o token da sessão sem verificar a assinatura — usado só
+   * para o logout, que nunca falha: um token inválido é tratado como
+   * sessão já encerrada. A verificação de verdade acontece no guard.
+   */
+  decodeSession(token: string): SessionPayload | null {
+    try {
+      const payload = this.jwt.decode<{ sub?: unknown; jti?: unknown; tv?: unknown; exp?: unknown }>(token);
+      if (!payload || typeof payload !== 'object') return null;
+      return {
+        sub: typeof payload.sub === 'string' ? payload.sub : undefined,
+        jti: typeof payload.jti === 'string' ? payload.jti : undefined,
+        tv: typeof payload.tv === 'number' ? payload.tv : undefined,
+        exp: typeof payload.exp === 'number' ? payload.exp : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Valida uma sessão para o gateway `/game`: o token não pode estar na
+   * denylist e a versão do token precisa ser a atual da conta. Sessões
+   * antigas, emitidas antes do `jti` existir, passam com `tv` 0 — e caem
+   * assim que a senha muda ou o usuário sai em outro dispositivo.
+   */
+  async validateSession(userId: string, jti?: string, tv?: number): Promise<boolean> {
+    if (jti && (await this.revocation.isRevoked(jti))) return false;
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { tokenVersion: true },
+    });
+    if (!user) return false;
+    return (tv ?? 0) === (user.tokenVersion ?? 0);
+  }
+
+  /**
+   * Encerra a sessão: revoga o token atual na denylist até ele expirar e
+   * registra LOGOUT na auditoria. Melhor esforço — o logout no controller
+   * nunca falha por causa disto.
+   */
+  async logout(userId?: string, jti?: string, exp?: number): Promise<void> {
+    if (jti) {
+      const ttlMs = typeof exp === 'number' ? exp * 1000 - Date.now() : SESSION_DURATION_MS;
+      await this.revocation.revoke(jti, ttlMs);
+    }
+    if (!userId) return;
+    try {
+      await this.prisma.accountAuditEvent.create({ data: { userId, event: 'LOGOUT' } });
+    } catch {
+      // Auditoria é melhor esforço; o logout já foi decidido.
+    }
+  }
+
+  /**
+   * Troca a senha da conta autenticada. Exige a senha atual e uma senha
+   * nova diferente. Invalida todas as sessões (tokenVersion +1) e revoga
+   * também o token atual — depois da troca, é preciso entrar novamente.
+   */
+  async changePassword(userId: string, dto: ChangePasswordDto, currentJti?: string, currentTokenExp?: number) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || user.status !== AccountStatus.ACTIVE || user.deletedAt) {
+      throw new UnauthorizedException('Sua conta não está disponível.');
+    }
+    if (!(await bcrypt.compare(dto.currentPassword, user.passwordHash))) {
+      throw new UnauthorizedException('Senha atual incorreta.');
+    }
+    if (await bcrypt.compare(dto.newPassword, user.passwordHash)) {
+      throw new BadRequestException('A nova senha deve ser diferente da atual.');
+    }
+    const passwordHash = await bcrypt.hash(dto.newPassword, 12);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash, tokenVersion: { increment: 1 } },
+      });
+      await tx.accountAuditEvent.create({ data: { userId, event: 'PASSWORD_CHANGED' } });
+    });
+    if (currentJti) {
+      const ttlMs =
+        typeof currentTokenExp === 'number' ? currentTokenExp * 1000 - Date.now() : SESSION_DURATION_MS;
+      await this.revocation.revoke(currentJti, ttlMs);
+    }
+    return { ok: true };
+  }
+
+  /** Pede o link de redefinição de senha. Resposta sempre sucesso (sem enumeração). */
+  async requestPasswordReset(email: string): Promise<void> {
+    await this.passwordReset.requestReset(normalizeEmail(email));
+  }
+
+  /** Confirma o link de redefinição e troca a senha, invalidando as sessões. */
+  async confirmPasswordReset(dto: ResetPasswordDto) {
+    const passwordHash = await bcrypt.hash(dto.newPassword, 12);
+    return this.passwordReset.resetPassword(dto.token, passwordHash);
   }
 
   /**
