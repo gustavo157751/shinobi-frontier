@@ -1,21 +1,12 @@
 const assert = require('node:assert/strict');
+
 const { beforeEach, test } = require('node:test');
 
-const { RECIPE_CATALOGUE, findRecipe } = require('../dist/crafting/recipe-catalogue');
 const { CraftingService } = require('../dist/crafting/crafting.service');
-const { ITEM_CATALOGUE, findItem } = require('../dist/inventory/item-catalogue');
+
+const { ITEM_CATALOGUE } = require('../dist/inventory/item-catalogue');
+
 const { MAX_ENERGY } = require('../dist/character/energy');
-
-function expectStatus(promise, status) {
-  return assert.rejects(promise, (error) => {
-    assert.equal(error.getStatus?.(), status, `esperava HTTP ${status}, veio ${error.getStatus?.()} (${error.message})`);
-    return true;
-  });
-}
-
-function itemRow(itemCode, quantity) {
-  return { id: `item-${itemCode}`, characterId: 'character-1', itemCode, quantity };
-}
 
 let state;
 let prisma;
@@ -27,17 +18,22 @@ beforeEach(() => {
       id: 'character-1',
       userId: 'user-1',
       level: 1,
+      gold: 0,
       energy: 50,
       energyUpdatedAt: new Date(),
-      gold: 100,
+      vitality: 10,
     },
-    items: new Map(),
+    items: new Map([
+      ['CLOUD_SILK', { id: 'item-cloud-silk', itemCode: 'CLOUD_SILK', quantity: 2 }],
+      ['EMBER_SHARD', { id: 'item-ember-shard', itemCode: 'EMBER_SHARD', quantity: 1 }],
+    ]),
   };
 
   prisma = {
     $transaction: async (callback) => callback(prisma),
     character: {
       findFirst: async () => state.character,
+      findUnique: async ({ where }) => (state.character.id === where.id ? { ...state.character } : null),
       update: async ({ data }) => {
         const next = { ...state.character };
         for (const [key, value] of Object.entries(data)) {
@@ -48,12 +44,42 @@ beforeEach(() => {
         state.character = next;
         return next;
       },
+      // Escrita condicional como o Prisma real: só persiste quando a linha
+      // ainda tem a âncora (energyUpdatedAt) que o chamador leu (issue #21).
+      updateMany: async ({ where, data }) => {
+        const row = state.character;
+        if (row.id !== where.id) return { count: 0 };
+        if (
+          where.energyUpdatedAt &&
+          row.energyUpdatedAt.getTime() !== new Date(where.energyUpdatedAt).getTime()
+        ) {
+          return { count: 0 };
+        }
+        if (where.energy?.gte !== undefined && row.energy < where.energy.gte) return { count: 0 };
+        const next = { ...row };
+        for (const [key, value] of Object.entries(data)) {
+          if (value && typeof value === 'object' && 'increment' in value) next[key] += value.increment;
+          else if (value && typeof value === 'object' && 'decrement' in value) next[key] -= value.decrement;
+          else next[key] = value;
+        }
+        state.character = next;
+        return { count: 1 };
+      },
     },
     characterItem: {
-      findMany: async () => [...state.items.values()].map((row) => ({ ...row })),
-      findUnique: async ({ where }) => {
-        const row = state.items.get(where.characterId_itemCode.itemCode);
-        return row ? { ...row } : null;
+      findMany: async () => [...state.items.values()],
+      findUnique: async ({ where }) =>
+        state.items.get(where.characterId_itemCode.itemCode) ?? null,
+      upsert: async ({ where, update, create }) => {
+        const code = where.characterId_itemCode.itemCode;
+        const existing = state.items.get(code);
+        if (existing) {
+          existing.quantity += update.quantity.increment;
+          return existing;
+        }
+        const next = { id: `item-${code}`, ...create };
+        state.items.set(code, next);
+        return next;
       },
       delete: async ({ where }) => {
         for (const [code, row] of state.items) {
@@ -63,18 +89,7 @@ beforeEach(() => {
       update: async ({ where, data }) => {
         const row = [...state.items.values()].find((entry) => entry.id === where.id);
         row.quantity -= data.quantity.decrement;
-        return { ...row };
-      },
-      upsert: async ({ where, update, create }) => {
-        const code = where.characterId_itemCode.itemCode;
-        const existing = state.items.get(code);
-        if (existing) {
-          existing.quantity += update.quantity.increment;
-          return { ...existing };
-        }
-        const next = { id: `item-${code}`, ...create };
-        state.items.set(code, next);
-        return { ...next };
+        return row;
       },
     },
   };
@@ -82,70 +97,70 @@ beforeEach(() => {
   service = new CraftingService(prisma);
 });
 
-test('recipe catalogue is original and references real items', () => {
-  assert.ok(RECIPE_CATALOGUE.length >= 4);
+test('crafting recipes are defined, affordable and output real items', () => {
+  const serviceSource = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'src', 'crafting', 'crafting.service.ts'),
+    'utf8',
+  );
+  const recipeBlock = serviceSource.match(/const RECIPES[\s\S]*?\n\];/);
+  assert.ok(recipeBlock, 'o serviço de forja precisa declarar RECIPES');
+
+  const recipes = eval(`${recipeBlock[0]}; RECIPES`);
+  assert.ok(recipes.length >= 2);
+
   const codes = new Set();
-  for (const recipe of RECIPE_CATALOGUE) {
-    assert.match(recipe.code, /^[A-Z][A-Z_]{2,39}$/);
-    assert.ok(!codes.has(recipe.code));
+  for (const recipe of recipes) {
+    assert.ok(!codes.has(recipe.code), `receita duplicada: ${recipe.code}`);
     codes.add(recipe.code);
-    assert.ok(recipe.description.length > 20);
-    assert.ok(recipe.inputs.length > 0);
-    assert.ok(recipe.output.quantity >= 1);
-    for (const input of recipe.inputs) {
-      assert.ok(findItem(input.itemCode), `insumo fora do catálogo: ${input.itemCode}`);
-      assert.ok(input.quantity >= 1);
+    assert.ok(ITEM_CATALOGUE.some((item) => item.code === recipe.output.itemCode));
+    assert.ok(recipe.goldCost > 0);
+    assert.ok(recipe.ingredients.length > 0);
+    for (const ingredient of recipe.ingredients) {
+      assert.ok(ITEM_CATALOGUE.some((item) => item.code === ingredient.itemCode));
+      assert.ok(ingredient.quantity >= 1);
     }
-    assert.ok(findItem(recipe.output.itemCode), `resultado fora do catálogo: ${recipe.output.itemCode}`);
   }
-  assert.equal(findRecipe('NAO_EXISTE'), undefined);
 });
 
-test('crafting consumes materials and credits the result', async () => {
-  state.character.level = 3;
-  state.items.set('RIVER_PEARL', itemRow('RIVER_PEARL', 2));
+test('overview lists recipes with affordability and owned materials', async () => {
+  const overview = await service.overview('user-1');
 
-  const result = await service.craft('user-1', 'RIVER_DRAUGHT');
-  assert.equal(result.recipe.code, 'RIVER_DRAUGHT');
-  assert.equal(result.output.code, 'RIVER_DRAUGHT');
-  assert.equal(result.output.quantity, 1);
-  assert.equal(result.character.gold, 80);
-  assert.equal(state.items.has('RIVER_PEARL'), false, 'materiais consumidos');
-  assert.equal(state.items.get('RIVER_DRAUGHT').quantity, 1, 'resultado creditado');
+  assert.equal(overview.energy, 50);
+  assert.equal(overview.gold, 0);
+  assert.ok(overview.recipes.length >= 2);
+
+  const tonic = overview.recipes.find((recipe) => recipe.code === 'FORGE_TONIC');
+  assert.equal(tonic.output.itemCode, 'HERBAL_TONIC');
+  assert.equal(tonic.affordable, false);
+  assert.equal(tonic.canCraft, false);
+  assert.deepEqual(tonic.ingredients, [
+    { itemCode: 'CLOUD_SILK', name: 'Seda de Nuvem', quantity: 1, owned: 2, enough: true },
+    { itemCode: 'EMBER_SHARD', name: 'Fragmento de Brasa', quantity: 1, owned: 1, enough: true },
+  ]);
 });
 
-test('crafting is rejected for unknown, locked, unaffordable and missing materials', async () => {
-  await expectStatus(service.craft('user-1', 'NAO_EXISTE'), 400);
-
-  state.character.level = 1;
-  state.items.set('STONE_CHARM', itemRow('STONE_CHARM', 3));
-  await expectStatus(service.craft('user-1', 'STONE_BREW'), 400);
-  state.character.level = 5;
-
-  state.character.gold = 0;
-  state.items.set('VEIL_SHARD', itemRow('VEIL_SHARD', 2));
-  await expectStatus(service.craft('user-1', 'VEIL_ELIXIR'), 400);
+test('crafting consumes gold and materials and creates the output item', async () => {
   state.character.gold = 100;
 
-  state.items.clear();
-  await expectStatus(service.craft('user-1', 'VEIL_ELIXIR'), 400);
+  const result = await service.craft('user-1', 'FORGE_TONIC');
 
-  state.items.set('VEIL_SHARD', itemRow('VEIL_SHARD', 1));
-  await expectStatus(service.craft('user-1', 'VEIL_ELIXIR'), 400);
-  assert.equal(state.items.get('VEIL_SHARD').quantity, 1, 'nada é consumido em falha');
+  assert.equal(result.recipe.code, 'FORGE_TONIC');
+  assert.equal(result.character.gold, 60);
+  assert.equal(result.item.quantity, 1);
+  assert.equal(state.items.get('CLOUD_SILK').quantity, 1);
+  assert.equal(state.items.has('EMBER_SHARD'), false, 'a última unidade some do inventário');
+  assert.equal(state.items.get('HERBAL_TONIC').quantity, 1);
 });
 
-test('overview reports affordable state from server stock', async () => {
-  state.character.level = 2;
-  state.items.set('VEIL_SHARD', itemRow('VEIL_SHARD', 2));
+test('crafting is rejected for unknown recipes, missing materials and missing gold', async () => {
+  await assert.rejects(service.craft('user-1', 'NAO_EXISTE'), (error) => error.getStatus() === 400);
 
-  const overview = await service.overview('user-1');
-  const veil = overview.recipes.find((recipe) => recipe.code === 'VEIL_ELIXIR');
-  assert.equal(veil.locked, false);
-  assert.equal(veil.affordable, true);
-  assert.equal(veil.inputs[0].owned, 2);
+  state.items.get('EMBER_SHARD').quantity = 0;
+  await assert.rejects(service.craft('user-1', 'FORGE_TONIC'), (error) => error.getStatus() === 400);
 
-  const stone = overview.recipes.find((recipe) => recipe.code === 'STONE_BREW');
-  assert.equal(stone.locked, true);
-  assert.equal(stone.affordable, false);
+  state.items.get('EMBER_SHARD').quantity = 1;
+  state.character.gold = 0;
+  await assert.rejects(service.craft('user-1', 'FORGE_TONIC'), (error) => error.getStatus() === 400);
+
+  assert.equal(state.items.get('CLOUD_SILK').quantity, 2, 'forja recusada não consome nada');
 });

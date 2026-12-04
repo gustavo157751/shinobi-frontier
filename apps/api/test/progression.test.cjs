@@ -89,12 +89,15 @@ test('regeneration stops at the cap and discards the excess', () => {
 test('refreshEnergy only writes to the database when energy actually changes', async () => {
   const anchor = new Date('2026-01-01T00:00:00.000Z');
   let updates = 0;
+  // Mock na interface nova do refreshEnergy: escrita condicional via
+  // updateMany (âncora) e releitura via findUnique (issue #21).
   const client = {
     character: {
-      update: async ({ data }) => {
+      updateMany: async () => {
         updates += 1;
-        return { id: 'character-1', ...data };
+        return { count: 1 };
       },
+      findUnique: async () => null,
     },
   };
 
