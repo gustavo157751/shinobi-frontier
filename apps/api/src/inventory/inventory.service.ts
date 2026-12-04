@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { MAX_ENERGY, refreshEnergy } from '../character/energy';
 import { withSerializableRetry } from '../combat/serializable-retry';
@@ -9,6 +9,8 @@ const CATALOGUE_ORDER = new Map(ITEM_CATALOGUE.map((item, index) => [item.code, 
 
 @Injectable()
 export class InventoryService {
+  private readonly logger = new Logger(InventoryService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async overview(userId: string) {
@@ -21,9 +23,22 @@ export class InventoryService {
       where: { characterId: character.id },
     });
 
-    const items = rows
+    const entries = rows
       .filter((row) => row.quantity > 0)
-      .map((row) => ({ row, definition: findItem(row.itemCode) }))
+      .map((row) => ({ row, definition: findItem(row.itemCode) }));
+
+    // Itens órfãos (issue #30, B8): linhas cujo código saiu do catálogo
+    // eram escondidas do inventário sem deixar rastro. Registra para
+    // investigação em vez de sumir silenciosamente; as linhas seguem fora
+    // da resposta até o catálogo ou o dado ser corrigido.
+    const orphans = entries.filter((entry) => !entry.definition);
+    if (orphans.length > 0) {
+      this.logger.warn(
+        `Itens órfãos no inventário de ${character.id}: ${orphans.map((entry) => entry.row.itemCode).join(', ')}`,
+      );
+    }
+
+    const items = entries
       .filter((entry): entry is { row: (typeof rows)[number]; definition: ItemDefinition } => Boolean(entry.definition))
       .sort((a, b) => (CATALOGUE_ORDER.get(a.row.itemCode) ?? 99) - (CATALOGUE_ORDER.get(b.row.itemCode) ?? 99))
       .map(({ row, definition }) => ({
@@ -74,17 +89,23 @@ export class InventoryService {
         // energia que o banco tem no momento da escrita, e a âncora impede
         // que uma escrita antiga sobrescreva um gasto concorrente caso o
         // isolamento seja rebaixado no futuro.
-        const restoredAt = new Date();
-        const restoredRow = await tx.character.updateMany({
-          where: { id: character.id, energyUpdatedAt: character.energyUpdatedAt },
-          data: { energy: { increment: restored }, energyUpdatedAt: restoredAt },
-        });
+        // O relógio de regen só avança pelo ganho real (issue #30, B8):
+        // sem ganho, `energyUpdatedAt` não se move — antes, o uso zerava o
+        // relógio mesmo quando nada era restaurado.
+        let updated = character;
+        if (restored > 0) {
+          const restoredAt = new Date();
+          const restoredRow = await tx.character.updateMany({
+            where: { id: character.id, energyUpdatedAt: character.energyUpdatedAt },
+            data: { energy: { increment: restored }, energyUpdatedAt: restoredAt },
+          });
 
-        if (restoredRow.count === 0) {
-          throw new ConflictException('Sua energia mudou enquanto o item era usado; tente novamente.');
+          if (restoredRow.count === 0) {
+            throw new ConflictException('Sua energia mudou enquanto o item era usado; tente novamente.');
+          }
+
+          updated = { ...character, energy: character.energy + restored, energyUpdatedAt: restoredAt };
         }
-
-        const updated = { ...character, energy: character.energy + restored, energyUpdatedAt: restoredAt };
 
         // Consumo condicional e atômico: só decrementa quando ainda há ao
         // menos uma unidade. A segunda tentativa concorrente do último item
