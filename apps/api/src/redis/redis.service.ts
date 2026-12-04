@@ -3,6 +3,12 @@ import Redis from 'ioredis';
 
 export type RedisStatus = 'connected' | 'disabled' | 'unavailable';
 
+/** Par de clientes Redis do adapter Socket.IO: um publica, o outro assina. */
+export interface RedisAdapterClients {
+  pubClient: Redis;
+  subClient: Redis;
+}
+
 const MAX_CONNECT_ATTEMPTS = 3;
 
 /**
@@ -16,9 +22,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   private client: Redis | null = null;
   private status: RedisStatus = 'disabled';
   private lastError: string | null = null;
+  private redisUrl: string | null = null;
+  private adapterClients: RedisAdapterClients | null = null;
 
   async onModuleInit() {
     const url = process.env.REDIS_URL?.trim();
+    this.redisUrl = url ?? null;
     if (!url) {
       this.status = 'disabled';
       this.logger.log('REDIS_URL não definida; recursos compartilhados usam memória local.');
@@ -53,6 +62,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
+    if (this.adapterClients) {
+      for (const adapterClient of [this.adapterClients.pubClient, this.adapterClients.subClient]) {
+        adapterClient.removeAllListeners();
+        adapterClient.disconnect();
+      }
+      this.adapterClients = null;
+    }
     if (!this.client) return;
     this.client.removeAllListeners();
     this.client.disconnect();
@@ -66,6 +82,37 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   getStatus(): RedisStatus {
     return this.status;
+  }
+
+  /**
+   * Cria o par de clientes pub/sub do adapter Socket.IO (issue #28), a partir
+   * da mesma REDIS_URL do cliente principal. O adapter exige duas conexões:
+   * um cliente em modo assinante não pode publicar. Retorna null quando o
+   * Redis não está disponível no boot — nesse caso o servidor sobe sem
+   * adapter (modo single-instance). O par é criado uma só vez e reutilizado;
+   * os clientes são fechados no onModuleDestroy.
+   *
+   * Os clientes conectam sozinhos (sem lazyConnect, como nos exemplos
+   * oficiais do adapter) e têm listener de 'error' para uma queda do Redis
+   * não derrubar o processo com exceção não tratada. As tentativas de
+   * reconexão são limitadas como no cliente principal.
+   */
+  createAdapterClients(): RedisAdapterClients | null {
+    if (this.adapterClients) return this.adapterClients;
+    if (!this.redisUrl || this.status !== 'connected') return null;
+    const pubClient = new Redis(this.redisUrl, {
+      maxRetriesPerRequest: 1,
+      connectTimeout: 2000,
+      retryStrategy: (attempt) => (attempt > MAX_CONNECT_ATTEMPTS ? null : attempt * 250),
+    });
+    const onError = (error: Error) => {
+      this.logger.warn(`Adapter Redis indisponível (${error.message}); broadcasts ficam na instância local.`);
+    };
+    pubClient.on('error', onError);
+    const subClient = pubClient.duplicate();
+    subClient.on('error', onError);
+    this.adapterClients = { pubClient, subClient };
+    return this.adapterClients;
   }
 
   /**
