@@ -76,7 +76,7 @@ test('overview concorrente com accept não ressuscita a energia gasta (issue #21
   const suffix = `e${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
   const email = `energy-${suffix}@example.com`;
   const characterName = `Energy${suffix}`;
-  const password = 'test-password-strong';
+  const password = 'test-password-strong1';
 
   const { registration, cookie } = await registerAndLogin({
     email, password, characterName, path: 'WIND_DANCER',

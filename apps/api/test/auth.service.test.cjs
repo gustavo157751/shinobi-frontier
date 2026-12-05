@@ -208,7 +208,12 @@ test('logout revoga o jti até a expiração do token e audita LOGOUT', async ()
   assert.equal(revoked.length, 1);
   assert.equal(revoked[0].jti, 'jti-1');
   assert.ok(revoked[0].ttlMs > 0 && revoked[0].ttlMs <= 3600_000);
-  assert.deepEqual(auditData, { userId: 'user-1', event: 'LOGOUT' });
+  // M10: o evento carrega IP/UA quando há — sem eles, os campos ficam ausentes.
+  assert.equal(auditData.userId, 'user-1');
+  assert.equal(auditData.event, 'LOGOUT');
+  assert.equal(auditData.ipAddress, undefined);
+  assert.equal(auditData.userAgent, undefined);
+  assert.equal(auditData.detail, undefined);
 });
 
 test('logout sem jti só audita, sem revogar nada', async () => {
@@ -256,7 +261,10 @@ test('changePassword troca a senha, invalida sessões e revoga o token atual', a
   assert.equal(updated.where.id, 'user-1');
   assert.equal(updated.data.passwordHash, 'bcrypt-hash');
   assert.deepEqual(updated.data.tokenVersion, { increment: 1 });
-  assert.deepEqual(auditData, { userId: 'user-1', event: 'PASSWORD_CHANGED' });
+  assert.equal(auditData.userId, 'user-1');
+  assert.equal(auditData.event, 'PASSWORD_CHANGED');
+  assert.equal(auditData.ipAddress, undefined);
+  assert.equal(auditData.userAgent, undefined);
   assert.equal(revoked.length, 1);
   assert.equal(revoked[0].jti, 'jti-atual');
 });
@@ -289,4 +297,71 @@ test('decodeSession extrai sub, jti e exp sem verificar a assinatura', async () 
 
   assert.deepEqual(service.decodeSession('token-valido'), { sub: 'user-1', jti: 'jti-9', tv: undefined, exp: 123 });
   assert.equal(service.decodeSession('token-invalido'), null);
+});
+
+test('M7: registro duplicado (e-mail ou nome) usa sempre a mesma mensagem 409', async () => {
+  const generic = 'E-mail ou nome de personagem já cadastrado.';
+  // E-mail duplicado.
+  prisma.user.findUnique = async () => account;
+  await assert.rejects(
+    service.register({ email: 'aoi@example.com', password: 'correct-horse-battery1', characterName: 'Outro', path: 'WIND_DANCER' }),
+    (error) => error.getStatus() === 409 && error.message === generic,
+  );
+  // Nome duplicado, com o e-mail livre — a mesma mensagem, sem revelar qual dos dois existe.
+  prisma.user.findUnique = async () => null;
+  prisma.character.findUnique = async () => character;
+  await assert.rejects(
+    service.register({ email: 'novo@example.com', password: 'correct-horse-battery1', characterName: 'Aoi', path: 'WIND_DANCER' }),
+    (error) => error.getStatus() === 409 && error.message === generic,
+  );
+});
+
+test('M8/M10: login de e-mail inexistente nega com 401 e audita LOGIN_FAILED sem userId, com o e-mail no detail', async () => {
+  let auditData;
+  prisma.user.findUnique = async () => null;
+  prisma.accountAuditEvent.create = async ({ data }) => { auditData = data; return {}; };
+
+  await assert.rejects(
+    service.login(
+      { email: 'ninguem@example.com', password: 'qualquer-senha-123' },
+      '',
+      { ipAddress: '203.0.113.7', userAgent: 'TestAgent/1.0' },
+    ),
+    (error) => error.getStatus() === 401,
+  );
+
+  assert.equal(auditData.event, 'LOGIN_FAILED');
+  assert.equal(auditData.userId, null);
+  assert.equal(auditData.detail, 'ninguem@example.com');
+  assert.equal(auditData.ipAddress, '203.0.113.7');
+  assert.equal(auditData.userAgent, 'TestAgent/1.0');
+});
+
+test('M10: auditoria de registro, login e logout registra IP e user-agent', async () => {
+  const audit = { ipAddress: '203.0.113.7', userAgent: 'TestAgent/1.0' };
+  let auditData;
+
+  prisma.user.findUnique = async () => null;
+  prisma.character.findUnique = async () => null;
+  tx.accountAuditEvent.create = async ({ data }) => { auditData = data; return {}; };
+  await service.register(
+    { email: 'novo@example.com', password: 'correct-horse-battery1', characterName: 'Novo', path: 'WIND_DANCER' },
+    audit,
+  );
+  assert.equal(auditData.event, 'REGISTERED');
+  assert.equal(auditData.ipAddress, '203.0.113.7');
+  assert.equal(auditData.userAgent, 'TestAgent/1.0');
+
+  prisma.user.findUnique = async () => ({ ...account, emailVerifiedAt: date });
+  tx.accountAuditEvent.create = async ({ data }) => { auditData = data; return {}; };
+  await service.login({ email: 'aoi@example.com', password: 'correct-horse-battery' }, '', audit);
+  assert.equal(auditData.event, 'LOGIN_SUCCEEDED');
+  assert.equal(auditData.ipAddress, '203.0.113.7');
+  assert.equal(auditData.userAgent, 'TestAgent/1.0');
+
+  prisma.accountAuditEvent.create = async ({ data }) => { auditData = data; return {}; };
+  await service.logout('user-1', 'jti-1', Math.floor(Date.now() / 1000) + 3600, audit);
+  assert.equal(auditData.event, 'LOGOUT');
+  assert.equal(auditData.ipAddress, '203.0.113.7');
+  assert.equal(auditData.userAgent, 'TestAgent/1.0');
 });

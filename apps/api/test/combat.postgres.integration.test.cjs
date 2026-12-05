@@ -70,7 +70,7 @@ test('two concurrent mission accepts open a single active battle', {
   const suffix = `c${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
   const { registration, cookie } = await registerAndLogin({
     email: `combat-${suffix}@example.com`,
-    password: 'test-password-strong',
+    password: 'test-password-strong1',
     characterName: `Combat${suffix}`,
     path: 'WIND_DANCER',
   });
@@ -128,7 +128,7 @@ test('two concurrent combat starts charge energy once and open one battle', {
   const suffix = `s${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
   const { registration, cookie } = await registerAndLogin({
     email: `start-${suffix}@example.com`,
-    password: 'test-password-strong',
+    password: 'test-password-strong1',
     characterName: `Start${suffix}`,
     path: 'WIND_DANCER',
   });

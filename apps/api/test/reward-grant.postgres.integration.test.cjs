@@ -76,7 +76,7 @@ test('two concurrent finishing strikes grant the mission reward exactly once', {
   const suffix = `r${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
   const { registration, cookie } = await registerAndLogin({
     email: `reward-${suffix}@example.com`,
-    password: 'test-password-strong',
+    password: 'test-password-strong1',
     characterName: `Reward${suffix}`,
     path: 'WIND_DANCER',
   });
@@ -155,7 +155,7 @@ test('two concurrent finishing strikes grant the training reward exactly once', 
   const suffix = `t${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
   const { registration, cookie } = await registerAndLogin({
     email: `training-${suffix}@example.com`,
-    password: 'test-password-strong',
+    password: 'test-password-strong1',
     characterName: `Training${suffix}`,
     path: 'WIND_DANCER',
   });
