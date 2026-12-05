@@ -73,7 +73,7 @@ async function setupCharacter({ suffix, energy }) {
   const origin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
   const email = `inventory-${suffix}@example.com`;
   const characterName = `Inventory${suffix}`;
-  const password = 'test-password-strong';
+  const password = 'test-password-strong1';
 
   const { registration, cookie } = await registerAndLogin({
     email, password, characterName, path: 'WIND_DANCER',

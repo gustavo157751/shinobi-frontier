@@ -2,8 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { AccountStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { normalizeEmail } from './account.util';
+import { normalizeEmail, type AuditContext } from './account.util';
 import { PASSWORD_RESET_MAILER, PasswordResetMailer } from './mailer';
+import { resolveWebOrigin } from '../config/env';
 
 /** Validade do link de redefinição: 1 h, uso único. */
 export const PASSWORD_RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
@@ -13,7 +14,7 @@ export function hashPasswordResetToken(token: string): string {
 }
 
 export function resetPasswordUrl(token: string): string {
-  const origin = new URL(process.env.WEB_ORIGIN ?? 'http://localhost:5173').origin;
+  const origin = resolveWebOrigin();
   return `${origin}/reset-password?token=${token}`;
 }
 
@@ -73,8 +74,9 @@ export class PasswordResetService {
    * Confirma o token e troca a senha, invalidando todas as sessões. A
    * marcação de uso único é feita com `updateMany` condicional, então duas
    * confirmações simultâneas com o mesmo link só trocam a senha uma vez.
+   * O evento PASSWORD_RESET passa a registrar IP/UA (issue #30, M10).
    */
-  async resetPassword(rawToken: string, newPasswordHash: string, now = Date.now()): Promise<{ userId: string }> {
+  async resetPassword(rawToken: string, newPasswordHash: string, now = Date.now(), audit: AuditContext = {}): Promise<{ userId: string }> {
     const record = await this.prisma.passwordResetToken.findUnique({
       where: { tokenHash: hashPasswordResetToken(rawToken) },
       include: { user: true },
@@ -98,7 +100,11 @@ export class PasswordResetService {
         where: { id: user.id },
         data: { passwordHash: newPasswordHash, tokenVersion: { increment: 1 } },
       });
-      await tx.accountAuditEvent.create({ data: { userId: user.id, event: 'PASSWORD_RESET' } });
+      const auditData: { userId: string; event: string; ipAddress?: string; userAgent?: string; detail?: string } = { userId: user.id, event: 'PASSWORD_RESET' };
+      if (audit.ipAddress) auditData.ipAddress = audit.ipAddress;
+      if (audit.userAgent) auditData.userAgent = audit.userAgent;
+      if (audit.detail) auditData.detail = audit.detail;
+      await tx.accountAuditEvent.create({ data: auditData });
     });
     return { userId: user.id };
   }

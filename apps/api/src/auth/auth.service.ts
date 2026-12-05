@@ -12,7 +12,7 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service';
 import { ChangePasswordDto, LoginDto, RegisterDto, ResetPasswordDto } from './dto';
-import { SESSION_DURATION_MS, normalizeEmail, toPublicAccount } from './account.util';
+import { SESSION_DURATION_MS, normalizeEmail, toPublicAccount, type AuditContext } from './account.util';
 import { refreshEnergy } from '../character/energy';
 import { AuthThrottleService } from './auth-throttle.service';
 import { EmailVerificationService } from './email-verification.service';
@@ -25,6 +25,17 @@ export type SessionPayload = {
   tv?: number;
   exp?: number;
 };
+
+/** Monta o dado do evento de auditoria (issue #30, M10): IP/UA quando há. */
+function auditEventData(event: string, userId: string | null, audit: AuditContext) {
+  return {
+    userId,
+    event,
+    ipAddress: audit.ipAddress,
+    userAgent: audit.userAgent,
+    detail: audit.detail,
+  };
+}
 
 @Injectable()
 export class AuthService {
@@ -39,15 +50,32 @@ export class AuthService {
     private readonly throttle?: AuthThrottleService,
   ) {}
 
-  async register(dto: RegisterDto) {
+  /**
+   * Trabalho dummy de senha (issue #30, M7/M8): um `bcrypt.hash` de custo
+   * 12 com valor aleatório, descartado — serve só para igualar o tempo do
+   * caminho de erro ao do caminho de sucesso, que sempre passa por um
+   * hash/compare. Sem ele, a resposta para e-mail inexistente ou já
+   * cadastrado seria visivelmente mais rápida e denunciaria a conta.
+   */
+  private async dummyPasswordWork(): Promise<void> {
+    await bcrypt.hash(randomUUID(), 12);
+  }
+
+  async register(dto: RegisterDto, audit: AuditContext = {}) {
     const email = normalizeEmail(dto.email);
 
+    // M7: uma única mensagem genérica para e-mail já cadastrado, nome
+    // indisponível e P2002 — mensagens distintas confirmavam e-mails
+    // cadastrados em massa. O trabalho dummy iguala o tempo ao do caminho
+    // de sucesso (que faz o hash da senha).
     if (await this.prisma.user.findUnique({ where: { email } })) {
-      throw new ConflictException('E-mail já cadastrado.');
+      await this.dummyPasswordWork();
+      throw new ConflictException('E-mail ou nome de personagem já cadastrado.');
     }
 
     if (await this.prisma.character.findUnique({ where: { name: dto.characterName } })) {
-      throw new ConflictException('Nome indisponível.');
+      await this.dummyPasswordWork();
+      throw new ConflictException('E-mail ou nome de personagem já cadastrado.');
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 12);
@@ -66,7 +94,7 @@ export class AuthService {
         });
 
         await tx.accountAuditEvent.create({
-          data: { userId: created.id, event: 'REGISTERED' },
+          data: auditEventData('REGISTERED', created.id, audit),
         });
 
         return created;
@@ -106,23 +134,27 @@ export class AuthService {
     };
   }
 
-  async login(dto: LoginDto, throttleKey = '') {
+  async login(dto: LoginDto, throttleKey = '', audit: AuditContext = {}) {
     const user = await this.prisma.user.findUnique({
       where: { email: normalizeEmail(dto.email) },
       include: { characters: true },
     });
 
-    if (
-      !user ||
-      user.status !== AccountStatus.ACTIVE ||
-      user.deletedAt ||
-      !(await bcrypt.compare(dto.password, user.passwordHash))
-    ) {
-      // Falha de login: alimenta o bloqueio progressivo e, quando o usuário
-      // existe, registra LOGIN_FAILED para auditoria (sem guardar a senha).
+    // M8: o trabalho de senha roda em todos os caminhos — com usuário, o
+    // compare de verdade; sem usuário (ou suspenso/removido), o trabalho
+    // dummy. Antes o curto-circuito pulava o compare para e-mail
+    // inexistente, e a resposta mais rápida denunciava a conta.
+    const passwordMatches = user
+      ? await bcrypt.compare(dto.password, user.passwordHash)
+      : await this.dummyPasswordWork().then(() => false);
+
+    if (!user || user.status !== AccountStatus.ACTIVE || user.deletedAt || !passwordMatches) {
+      // Falha de login: alimenta o bloqueio progressivo e registra
+      // LOGIN_FAILED para auditoria (sem guardar a senha). Para e-mail
+      // inexistente não há userId — o e-mail vai no `detail` (M10).
       // A mensagem continua genérica e não revela se o e-mail existe.
       this.throttle?.recordFailure(throttleKey);
-      if (user) await this.auditLoginFailed(user.id);
+      await this.auditLoginFailed(user?.id ?? null, audit, user ? undefined : normalizeEmail(dto.email));
       throw new UnauthorizedException('Credenciais inválidas.');
     }
 
@@ -148,7 +180,7 @@ export class AuthService {
       });
 
       await tx.accountAuditEvent.create({
-        data: { userId: user.id, event: 'LOGIN_SUCCEEDED' },
+        data: auditEventData('LOGIN_SUCCEEDED', user.id, audit),
       });
 
       return updated;
@@ -233,14 +265,16 @@ export class AuthService {
    * registra LOGOUT na auditoria. Melhor esforço — o logout no controller
    * nunca falha por causa disto.
    */
-  async logout(userId?: string, jti?: string, exp?: number): Promise<void> {
+  async logout(userId?: string, jti?: string, exp?: number, audit: AuditContext = {}): Promise<void> {
     if (jti) {
       const ttlMs = typeof exp === 'number' ? exp * 1000 - Date.now() : SESSION_DURATION_MS;
       await this.revocation.revoke(jti, ttlMs);
     }
     if (!userId) return;
     try {
-      await this.prisma.accountAuditEvent.create({ data: { userId, event: 'LOGOUT' } });
+      await this.prisma.accountAuditEvent.create({
+        data: auditEventData('LOGOUT', userId, audit),
+      });
     } catch {
       // Auditoria é melhor esforço; o logout já foi decidido.
     }
@@ -251,7 +285,7 @@ export class AuthService {
    * nova diferente. Invalida todas as sessões (tokenVersion +1) e revoga
    * também o token atual — depois da troca, é preciso entrar novamente.
    */
-  async changePassword(userId: string, dto: ChangePasswordDto, currentJti?: string, currentTokenExp?: number) {
+  async changePassword(userId: string, dto: ChangePasswordDto, currentJti?: string, currentTokenExp?: number, audit: AuditContext = {}) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user || user.status !== AccountStatus.ACTIVE || user.deletedAt) {
       throw new UnauthorizedException('Sua conta não está disponível.');
@@ -268,7 +302,7 @@ export class AuthService {
         where: { id: userId },
         data: { passwordHash, tokenVersion: { increment: 1 } },
       });
-      await tx.accountAuditEvent.create({ data: { userId, event: 'PASSWORD_CHANGED' } });
+      await tx.accountAuditEvent.create({ data: auditEventData('PASSWORD_CHANGED', userId, audit) });
     });
     if (currentJti) {
       const ttlMs =
@@ -284,19 +318,20 @@ export class AuthService {
   }
 
   /** Confirma o link de redefinição e troca a senha, invalidando as sessões. */
-  async confirmPasswordReset(dto: ResetPasswordDto) {
+  async confirmPasswordReset(dto: ResetPasswordDto, audit: AuditContext = {}) {
     const passwordHash = await bcrypt.hash(dto.newPassword, 12);
-    return this.passwordReset.resetPassword(dto.token, passwordHash);
+    return this.passwordReset.resetPassword(dto.token, passwordHash, Date.now(), audit);
   }
 
   /**
-   * Registra a falha de login na trilha de auditoria. Nunca pode mascarar
-   * a resposta 401, então qualquer erro aqui é engolido.
+   * Registra a falha de login na trilha de auditoria (issue #30, M10),
+   * com IP/UA e, quando não há usuário, o e-mail no `detail`. Nunca pode
+   * mascarar a resposta 401, então qualquer erro aqui é engolido.
    */
-  private async auditLoginFailed(userId: string): Promise<void> {
+  private async auditLoginFailed(userId: string | null, audit: AuditContext, detail?: string): Promise<void> {
     try {
       await this.prisma.accountAuditEvent.create({
-        data: { userId, event: 'LOGIN_FAILED' },
+        data: auditEventData('LOGIN_FAILED', userId, { ...audit, detail }),
       });
     } catch {
       // Auditoria é melhor esforço; o login negado já foi decidido.

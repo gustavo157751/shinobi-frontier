@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { resolve } from 'node:path';
+import { envFilePaths } from './config/env';
 import { PrismaModule } from './prisma/prisma.module';
 import { RedisModule } from './redis/redis.module';
 import { HealthController } from './health.controller';
@@ -16,7 +16,9 @@ import { TalentsModule } from './talents/talents.module';
  imports: [
   ConfigModule.forRoot({
    isGlobal: true,
-   envFilePath: [resolve(process.cwd(), '.env'), resolve(process.cwd(), '../../.env')],
+   // Caminhos relativos ao arquivo (não a process.cwd(), que muda conforme
+   // de onde a API é iniciada) — ver envFilePaths().
+   envFilePath: envFilePaths(),
   }),
   PrismaModule,
   RedisModule,

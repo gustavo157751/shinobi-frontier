@@ -84,16 +84,14 @@ test('PostgreSQL registration, login, cookie session, protected game route and l
 }, async () => {
   const health = await fetch(`${baseUrl}/health`);
   assert.equal(health.status, 200);
-  const healthBody = await health.json();
-  assert.equal(healthBody.database, 'connected');
-  // Redis é opcional: o ambiente de CI pode rodá-lo ou degradar para memória local.
-  assert.ok(['connected', 'disabled', 'unavailable'].includes(healthBody.redis));
+  // B1: o health público só devolve { status: 'ok' } — nada de DB/Redis.
+  assert.deepEqual(await health.json(), { status: 'ok' });
 
   const origin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
   const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
   const email = `shinobi-${suffix}@example.com`;
   const characterName = `Shinobi${suffix}`;
-  const password = 'test-password-strong';
+  const password = 'test-password-strong1';
 
   const register = await fetch(`${baseUrl}/auth/register`, {
     method: 'POST',
@@ -167,7 +165,7 @@ test('PostgreSQL registration, login, cookie session, protected game route and l
   assert.match(registrationCookie ?? '', /path=\//i);
 
   const me = await fetch(`${baseUrl}/auth/me`, {
-    headers: { Cookie: registrationCookie.split(';')[0] },
+    headers: { Origin: origin, Cookie: registrationCookie.split(';')[0] },
   });
   assert.equal(me.status, 200);
   const session = await me.json();
@@ -175,7 +173,7 @@ test('PostgreSQL registration, login, cookie session, protected game route and l
   assert.equal(session.character.name, characterName);
 
   const current = await fetch(`${baseUrl}/combat/current`, {
-    headers: { Cookie: registrationCookie.split(';')[0] },
+    headers: { Origin: origin, Cookie: registrationCookie.split(';')[0] },
   });
   assert.equal(current.status, 200);
   assert.equal((await current.json()).battle, null);
@@ -193,7 +191,7 @@ test('PostgreSQL registration, login, cookie session, protected game route and l
   });
   assert.equal(logout.status, 201);
   const afterLogout = await fetch(`${baseUrl}/auth/me`, {
-    headers: { Cookie: logout.headers.get('set-cookie')?.split(';')[0] ?? '' },
+    headers: { Origin: origin, Cookie: logout.headers.get('set-cookie')?.split(';')[0] ?? '' },
   });
   assert.equal(afterLogout.status, 401);
 
@@ -272,7 +270,7 @@ test('roster recruitment, formation and team bonus frozen into combat', {
   const suffix = `r${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
   const email = `roster-${suffix}@example.com`;
   const characterName = `Roster${suffix}`;
-  const password = 'test-password-strong';
+  const password = 'test-password-strong1';
 
   const { registration, cookie } = await registerAndLogin({ email, password, characterName, path: 'STONE_FIST' });
   const json = { 'Content-Type': 'application/json', Origin: origin, Cookie: cookie };
@@ -282,7 +280,7 @@ test('roster recruitment, formation and team bonus frozen into combat', {
   // O catálogo original exige ryō; a conta de teste começa sem saldo.
   await prisma.character.update({ where: { name: characterName }, data: { gold: 1000 } });
 
-  const empty = await fetch(`${baseUrl}/roster`, { headers: { Cookie: cookie } });
+  const empty = await fetch(`${baseUrl}/roster`, { headers: { Origin: origin, Cookie: cookie } });
   assert.equal(empty.status, 200);
   const emptyBody = await empty.json();
   assert.equal(emptyBody.slots.length, 4);
@@ -290,7 +288,7 @@ test('roster recruitment, formation and team bonus frozen into combat', {
   assert.equal(emptyBody.power, 0);
   assert.ok(emptyBody.catalog.length >= 8);
 
-  const catalog = await fetch(`${baseUrl}/roster/catalog`, { headers: { Cookie: cookie } });
+  const catalog = await fetch(`${baseUrl}/roster/catalog`, { headers: { Origin: origin, Cookie: cookie } });
   assert.equal(catalog.status, 200);
   const catalogBody = await catalog.json();
   assert.equal(catalogBody.ninjas.length, emptyBody.catalog.length);
@@ -381,7 +379,7 @@ test('roster recruitment, formation and team bonus frozen into combat', {
   });
   assert.equal(resetFormation.status, 200);
   const afterReset = await (await fetch(`${baseUrl}/combat/current`, {
-    headers: { Cookie: cookie },
+    headers: { Origin: origin, Cookie: cookie },
   })).json();
   assert.deepEqual(afterReset.battle.state.team, team);
 
@@ -402,7 +400,7 @@ test('talents overview and learning', {
   const suffix = `t${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
   const email = `talent-${suffix}@example.com`;
   const characterName = `Talent${suffix}`;
-  const password = 'test-password-strong';
+  const password = 'test-password-strong1';
 
   const { registration, cookie } = await registerAndLogin({ email, password, characterName, path: 'STONE_FIST' });
   const json = { 'Content-Type': 'application/json', Origin: origin, Cookie: cookie };
@@ -411,7 +409,7 @@ test('talents overview and learning', {
   const prisma = app.get(PrismaService);
   await prisma.character.update({ where: { name: characterName }, data: { level: 3 } });
 
-  const overview = await fetch(`${baseUrl}/talents`, { headers: { Cookie: cookie } });
+  const overview = await fetch(`${baseUrl}/talents`, { headers: { Origin: origin, Cookie: cookie } });
   assert.equal(overview.status, 200);
   const board = await overview.json();
   assert.equal(board.path, 'STONE_FIST');

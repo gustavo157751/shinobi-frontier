@@ -44,6 +44,20 @@ export function requestClientIp(request: ClientRequest): string {
   return request.ip ?? request.socket?.remoteAddress ?? 'unknown';
 }
 
+/**
+ * User-agent do cliente, limitado para não gravar cabeçalhos gigantes na
+ * auditoria (issue #30, M10). Sem user-agent, devolve undefined.
+ */
+const MAX_USER_AGENT_LENGTH = 512;
+
+export function requestUserAgent(request: ClientRequest): string | undefined {
+  const header = request.headers?.['user-agent'];
+  const value = Array.isArray(header) ? header[0] : header;
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, MAX_USER_AGENT_LENGTH) : undefined;
+}
+
 const TOO_MANY_MESSAGE = 'Muitas tentativas. Tente novamente em instantes.';
 
 /**
