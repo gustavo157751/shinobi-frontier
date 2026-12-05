@@ -190,3 +190,106 @@ test('RedisService stays disabled and skipped when REDIS_URL is not configured',
     if (previous !== undefined) process.env.REDIS_URL = previous;
   }
 });
+
+// --- Failover/failback (issue #30, M5) --------------------------------------
+// Redis falso com disponibilidade controlável e as chaves observáveis. O
+// `withClient` imita o `RedisService` real: fora do ar devolve null e uma
+// falha na operação é engolida (presença nunca derruba a requisição).
+function createFakeRedis() {
+  const keys = new Map();
+  const state = { available: false, failWrites: false };
+  const client = {
+    set: async (key, value) => {
+      if (state.failWrites) throw new Error('Redis fora do ar');
+      keys.set(key, value);
+      return 'OK';
+    },
+    del: async (key) => {
+      keys.delete(key);
+      return 1;
+    },
+    scan: async () => ['0', [...keys.keys()]],
+  };
+  const service = {
+    isAvailable: () => state.available,
+    getStatus: () => (state.available ? 'connected' : 'unavailable'),
+    withClient: async (operation) => {
+      if (!state.available) return null;
+      try {
+        return await operation(client);
+      } catch {
+        return null;
+      }
+    },
+  };
+  return { keys, state, service };
+}
+
+const CONNECTION_KEYS = [
+  `${PRESENCE_KEY_PREFIX}:user-1:socket-a`,
+  `${PRESENCE_KEY_PREFIX}:user-1:socket-b`,
+  `${PRESENCE_KEY_PREFIX}:user-2:socket-c`,
+];
+
+test('failover para a memória mantém a contagem e o failback repopula o Redis a partir do mapa local', async () => {
+  const fake = createFakeRedis();
+  fake.state.available = true;
+  const service = new PresenceService(fake.service);
+
+  await service.join('user-1', 'socket-a');
+  await service.join('user-1', 'socket-b');
+  await service.join('user-2', 'socket-c');
+  assert.deepEqual([...fake.keys.keys()].sort(), [...CONNECTION_KEYS].sort());
+
+  // Redis cai: o store ativo passa a ser a memória, repovoada do mapa local.
+  fake.state.available = false;
+  const offline = await service.snapshot();
+  assert.equal(offline.store, 'memory');
+  assert.equal(offline.online, 2);
+
+  // O Redis volta vazio (restart sem persistência): o failback tem que
+  // re-registrar cada conexão viva a partir do mapa local.
+  fake.keys.clear();
+  fake.state.available = true;
+  const back = await service.snapshot();
+  assert.equal(back.store, 'redis');
+  assert.equal(back.online, 2);
+  assert.deepEqual([...fake.keys.keys()].sort(), [...CONNECTION_KEYS].sort());
+});
+
+test('snapshot não subconta durante a transição quando o novo store ainda está vazio', async () => {
+  const fake = createFakeRedis();
+  fake.state.available = true;
+  fake.state.failWrites = true; // escritas no Redis falham e são ignoradas
+  const service = new PresenceService(fake.service);
+
+  await service.join('user-1', 'socket-a');
+  await service.join('user-2', 'socket-b');
+
+  const snapshot = await service.snapshot();
+  assert.equal(snapshot.store, 'redis');
+  assert.equal(snapshot.online, 2, 'o piso é o mapa local, não o store vazio');
+  assert.equal(fake.keys.size, 0, 'nenhuma chave chegou ao Redis');
+});
+
+test('leave durante o failover não deixa fantasma no Redis quando ele volta', async () => {
+  const fake = createFakeRedis();
+  fake.state.available = true;
+  const service = new PresenceService(fake.service);
+
+  await service.join('user-1', 'socket-a');
+  await service.join('user-2', 'socket-b');
+
+  fake.state.available = false;
+  await service.snapshot(); // força a troca para o store de memória
+  await service.leave('user-1', 'socket-a');
+  await service.leave('user-2', 'socket-b');
+  assert.equal(service.localPlayers(), 0);
+
+  // O Redis volta vazio: a repopulação não tem o que restaurar.
+  fake.keys.clear();
+  fake.state.available = true;
+  const snapshot = await service.snapshot();
+  assert.equal(snapshot.online, 0);
+  assert.equal(fake.keys.size, 0, 'nada para repovoar: ninguém está online');
+});
