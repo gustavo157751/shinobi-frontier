@@ -44,6 +44,13 @@ model AccountAuditEvent {
   id        String   @id @default(cuid())
   userId    String?
   event     String   @db.VarChar(64)
+  // Auditoria com IP/UA (issue #30, M10): de onde veio a tentativa, e um
+  // detalhe sem senha (ex.: o e-mail de um login falho para conta
+  // inexistente, que não tem userId). Opcionais: eventos antigos seguem
+  // válidos sem eles. Migration: 20261205000000_audit_ip_user_agent.
+  ipAddress String?  @db.VarChar(45)
+  userAgent String?  @db.Text
+  detail    String?  @db.VarChar(255)
   createdAt DateTime @default(now())
   user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
 
