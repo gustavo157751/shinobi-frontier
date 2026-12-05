@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiFetch } from './apiFetch';
 import { Backpack, FlaskConical, Gem, Zap } from 'lucide-react';
 import type { Character } from './types';
 
@@ -21,9 +22,10 @@ type UseResponse = {
   character: Character;
 };
 
-export function InventoryView({ api, onCharacter }: {
+export function InventoryView({ api, onCharacter, onUnauthorized }: {
   api: string;
   onCharacter: (character: Character) => void;
+  onUnauthorized?: () => void;
 }) {
   const [overview, setOverview] = useState<InventoryOverview | null>(null);
   const [message, setMessage] = useState('');
@@ -33,10 +35,8 @@ export function InventoryView({ api, onCharacter }: {
   async function load() {
     setLoading(true);
     try {
-      const response = await fetch(api + '/inventory', { credentials: 'include' });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível carregar o inventário.');
-      setOverview(data as InventoryOverview);
+      const data = await apiFetch<InventoryOverview>(api, '/inventory', {}, onUnauthorized);
+      setOverview(data);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Erro ao carregar o inventário.');
     } finally {
@@ -50,15 +50,11 @@ export function InventoryView({ api, onCharacter }: {
     setBusy(code);
     setMessage('');
     try {
-      const response = await fetch(api + '/inventory/use', {
+      const used = await apiFetch<UseResponse>(api, '/inventory/use', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ itemCode: code }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível usar o item.');
-      const used = data as UseResponse;
+      }, onUnauthorized);
       setMessage(`${used.item.name} usado: ${used.restored} de energia recuperados.`);
       onCharacter(used.character);
       await load();
