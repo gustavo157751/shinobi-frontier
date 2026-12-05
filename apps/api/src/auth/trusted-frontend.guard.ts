@@ -10,7 +10,11 @@ type OriginCheckedRequest = {
 export class TrustedFrontendGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<OriginCheckedRequest>();
-    if (['GET', 'HEAD', 'OPTIONS'].includes(request.method.toUpperCase())) return true;
+    // Preflight: o middleware de CORS responde ao OPTIONS antes do guard,
+    // então liberá-lo aqui não abre nada — ele nem chega a ser avaliado
+    // como requisição da API. Todo o resto (incluindo GET/HEAD, antes
+    // liberados sem checar nada) precisa vir da origem do frontend.
+    if (request.method.toUpperCase() === 'OPTIONS') return true;
 
     const origin = request.headers.origin;
     if (!origin || origin !== trustedFrontendOrigin()) {
