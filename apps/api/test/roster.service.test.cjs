@@ -168,22 +168,22 @@ test('formation replaces previous positions instead of accumulating', async () =
   assert.equal(overview.slots[3].line, 'back');
 });
 
-test('battle bonus mirrors the formation for an ongoing fight', async () => {
+test('live formation bonus mirrors the formation for an ongoing fight', async () => {
   state.character.roster = [
     rosterRow('STONE_WARDEN', 1),
     rosterRow('MIST_LANCER', 3),
   ];
 
-  const bonus = await service.battleBonus('character-1');
+  const bonus = await service.liveFormationBonus('character-1');
 
   assert.equal(bonus.maxHp, 24 * 3 + 4);
   assert.equal(bonus.damageBonus, 2 * 3 + 1 + 2 * 3);
   assert.ok(bonus.power > 0);
 });
 
-test('battle bonus is empty for a character with no placed ninjas', async () => {
+test('live formation bonus is empty for a character with no placed ninjas', async () => {
   state.character.roster = [rosterRow('MIST_LANCER', null)];
-  const bonus = await service.battleBonus('character-1');
+  const bonus = await service.liveFormationBonus('character-1');
   assert.equal(bonus.power, 0);
   assert.equal(bonus.maxHp, 0);
 });
