@@ -11,6 +11,37 @@ import { WsThrottle, WsThrottleEvent } from './ws-throttle';
 /** Janela máxima sem revalidar a sessão de uma conexão já aberta (issue #25). */
 export const SESSION_REVALIDATION_MS = 60_000;
 
+/**
+ * Limite provisório das coordenadas do mundo (issue #30, M6): ainda não
+ * existe mapa jogável — o frontend só define `emitMove`/`joinMap` e nenhuma
+ * View os chama — então qualquer coordenada fora deste quadrado é absurda
+ * por definição. Quando o mapa existir, estes limites viram os limites
+ * reais dele.
+ */
+export const WORLD_COORDINATE_LIMIT = 1000;
+
+/**
+ * Identificador de mapa aceito: não vazio, até 64 caracteres, só letras,
+ * dígitos, `_` e `-`. Sem lista fechada de mapas — não existe mapa no jogo
+ * ainda — mas nada de string vazia, caminho ou identificador arbitrário
+ * com caracteres de controle entrando numa sala.
+ */
+export function isValidMapId(mapId: unknown): mapId is string {
+  return typeof mapId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mapId);
+}
+
+/** Coordenadas finitas dentro do quadrado do mundo; NaN e infinito fora. */
+export function isValidWorldPosition(x: unknown, y: unknown): boolean {
+  return (
+    typeof x === 'number'
+    && Number.isFinite(x)
+    && Math.abs(x) <= WORLD_COORDINATE_LIMIT
+    && typeof y === 'number'
+    && Number.isFinite(y)
+    && Math.abs(y) <= WORLD_COORDINATE_LIMIT
+  );
+}
+
 @WebSocketGateway({namespace:'/game',cors:{origin:process.env.WEB_ORIGIN??'http://localhost:5173',credentials:true}})
 export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect {
  @WebSocketServer() server:Server;
@@ -73,6 +104,14 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
  async handleJoinMap(@ConnectedSocket() client: Socket, @MessageBody() data: { mapId: string }) {
   if (this.throttled(client, 'world:join-map')) return;
   if (!(await this.sessionStillValid(client))) return;
+  // Validação (issue #30, M6): antes, qualquer mapId entrava numa sala
+  // arbitrária. O mapa é guardado na conexão para o `world:move` exigir
+  // join prévio no mesmo mapa.
+  if (!isValidMapId(data?.mapId)) {
+   this.logger.debug(`world:join-map ignorado: mapa inválido de ${client.data.userId}`);
+   return;
+  }
+  client.data.mapId = data.mapId;
   client.join(data.mapId);
   this.logger.log(`Usuário ${client.data.userId} entrou no mapa ${data.mapId}`);
  }
@@ -86,6 +125,19 @@ export class RealtimeGateway implements OnGatewayConnection,OnGatewayDisconnect 
   if (!userId) return;
   if (this.throttled(client, 'world:move')) return;
   if (!(await this.sessionStillValid(client))) return;
+
+  // Validação (issue #30, M6): antes, coordenadas absurdas ou NaN e mapas
+  // arbitrários eram repassados sem checagem, e o movimento não exigia
+  // join prévio. Movimento sem entrar no mapa — ou para outro mapa — é
+  // descartado em silêncio.
+  if (!isValidMapId(data?.mapId) || !isValidWorldPosition(data?.x, data?.y)) {
+   this.logger.debug(`world:move ignorado: coordenadas ou mapa inválidos de ${userId}`);
+   return;
+  }
+  if (client.data.mapId !== data.mapId) {
+   this.logger.debug(`world:move ignorado: ${userId} não entrou no mapa ${data.mapId}`);
+   return;
+  }
 
   client.to(data.mapId).emit('world:player-moved', {
    userId,

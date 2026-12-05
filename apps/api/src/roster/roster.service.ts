@@ -6,6 +6,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { withSerializableRetry } from '../combat/serializable-retry';
 import { PrismaService } from '../prisma/prisma.service';
 import { FormationBonus, FormationMember, formationBonuses } from './formation';
 import { MAX_FORMATION_SIZE, NINJA_CATALOGUE, NinjaDefinition, NinjaRole, findNinja } from './ninja-catalogue';
@@ -138,7 +139,10 @@ export class RosterService implements OnModuleInit {
     const definition = findNinja(ninjaCode);
     if (!definition) throw new BadRequestException('Ninja desconhecido.');
 
-    return this.prisma.$transaction(async (tx) => {
+    // Retry de serialização (issue #30, M1): sem ele, um P2034 da transação
+    // Serializable virava 500 genérico em vez de 409 com nova tentativa.
+    return withSerializableRetry(() =>
+      this.prisma.$transaction(async (tx) => {
       const character = await tx.character.findFirst({ where: { userId } });
       if (!character) throw new NotFoundException('Personagem não encontrado.');
       if (character.level < definition.requiredLevel) {
@@ -172,13 +176,16 @@ export class RosterService implements OnModuleInit {
         character: updated,
         ninja: { ...definition, owned: true, position: null },
       };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }),
+    );
   }
 
   async setFormation(userId: string, slots: FormationSlotDto[]) {
     this.validateSlots(slots);
 
-    await this.prisma.$transaction(async (tx) => {
+    // Retry de serialização (issue #30, M1): idem ao recruit.
+    await withSerializableRetry(() =>
+      this.prisma.$transaction(async (tx) => {
       const character = await tx.character.findFirst({
         where: { userId },
         include: { roster: { include: { ninja: true } } },
@@ -202,13 +209,20 @@ export class RosterService implements OnModuleInit {
           data: { position: slot.position },
         });
       }
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }),
+    );
 
     return this.overview(userId);
   }
 
-  /** Bônus do esquadrão usado pelo combate; não altera nada. */
-  async battleBonus(characterId: string): Promise<FormationBonus> {
+  /**
+   * Bônus do esquadrão recalculado ao vivo (issue #30, M17). NÃO usar no
+   * combate: a luta usa o bônus congelado por `loadFormationBonus` no
+   * início do confronto; recalcular aqui no meio da luta quebraria o
+   * congelamento (ver M3). O nome antigo, `battleBonus`, sugeria uso em
+   * batalha — por isso o rename. Hoje só testes o referenciam.
+   */
+  async liveFormationBonus(characterId: string): Promise<FormationBonus> {
     const roster = await this.prisma.characterNinja.findMany({
       where: { characterId },
       include: { ninja: true },

@@ -7,7 +7,7 @@ import { completeMission, describeRewards, failMission, MissionCharacter } from 
 import { PrismaService } from '../prisma/prisma.service';
 import { loadFormationBonus } from '../roster/team-bonus';
 import { talentBonuses, mergeBonuses } from '../talents/talent-bonus';
-import { BattleState, buildBattleState, NO_TEAM, presentBattle } from './battle-state';
+import { buildBattleState, NO_TEAM, normalizeBattleState, presentBattle } from './battle-state';
 import { claimRewardGrant, CombatReward, grantedReward } from './reward-grant';
 import { withSerializableRetry } from './serializable-retry';
 import { mapActiveCombatConflict } from './single-active-combat';
@@ -152,7 +152,11 @@ export class CombatService {
           battleId = battle.id;
         }
 
-        const state = battle.state as unknown as BattleState;
+        // Estado normalizado (issue #30, M20): campos ausentes ou
+        // malformados são reparados com valores seguros — sem o cast direto,
+        // um `logs` ausente quebrava o `push` e um `enemy.hp` ausente virava
+        // NaN, travando a batalha em ACTIVE para sempre.
+        const state = normalizeBattleState(battle.state);
 
         // Confrontos antigos não têm `team`: o bônus fica zerado em vez de quebrar.
         const team = state.team ?? NO_TEAM;
@@ -302,6 +306,61 @@ export class CombatService {
         const saved = await tx.combatBattle.findUnique({ where: { id: battle.id } });
         if (!saved) throw new NotFoundException('Confronto não encontrado.');
         return { battle: presentBattle(saved), character: updatedCharacter, reward };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }),
+    );
+  }
+
+  /**
+   * Desistência (issue #30, M19): válvula de escape para batalhas travadas
+   * (ver M20) — sem ela, o jogador só saía da luta com vitória ou derrota,
+   * e um estado corrompido o deixava preso sem poder combater nem aceitar
+   * missões. Marca DEFEAT e devolve a missão ao quadro para nova tentativa,
+   * sem reembolso de energia ou recompensa.
+   */
+  async forfeit(userId: string) {
+    return withSerializableRetry(() =>
+      this.prisma.$transaction(async (tx) => {
+        const character = await tx.character.findFirst({ where: { userId } });
+        if (!character) throw new NotFoundException('Personagem não encontrado.');
+
+        const battle = await tx.combatBattle.findFirst({
+          where: { characterId: character.id, status: 'ACTIVE' },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (!battle) throw new NotFoundException('Não há confronto ativo.');
+
+        const state = normalizeBattleState(battle.state);
+        state.logs.push({ turn: state.turn, text: 'Você abandona o confronto e recua para se recuperar.', side: 'system' });
+        if (state.mission) {
+          state.logs.push({
+            turn: state.turn,
+            text: 'A missão continua disponível para uma nova tentativa.',
+            side: 'system',
+          });
+        }
+        state.logs = state.logs.slice(-12);
+
+        // Virada condicional ACTIVE→DEFEAT, no mesmo padrão do act
+        // (issue #23): só a primeira finalização vence; um act/forfeit
+        // concorrente que já encerrou a batalha faz esta tentativa devolver
+        // o resultado existente, sem tocar na missão duas vezes.
+        const flipped = await tx.combatBattle.updateMany({
+          where: { id: battle.id, status: 'ACTIVE' },
+          data: { status: 'DEFEAT', state: state as unknown as Prisma.InputJsonValue },
+        });
+        if (flipped.count === 0) {
+          const finished = await tx.combatBattle.findUnique({ where: { id: battle.id } });
+          if (!finished) throw new NotFoundException('Confronto não encontrado.');
+          return this.presentFinishedBattle(tx, finished, character);
+        }
+
+        if (state.mission) {
+          await failMission(tx, character.id, state.mission.code);
+        }
+
+        const saved = await tx.combatBattle.findUnique({ where: { id: battle.id } });
+        if (!saved) throw new NotFoundException('Confronto não encontrado.');
+        return { battle: presentBattle(saved), character, reward: null };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }),
     );
   }

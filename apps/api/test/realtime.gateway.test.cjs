@@ -1,7 +1,13 @@
 const assert = require('node:assert/strict');
 const { beforeEach, test } = require('node:test');
 
-const { RealtimeGateway, SESSION_REVALIDATION_MS } = require('../dist/realtime/realtime.gateway');
+const {
+  RealtimeGateway,
+  SESSION_REVALIDATION_MS,
+  WORLD_COORDINATE_LIMIT,
+  isValidMapId,
+  isValidWorldPosition,
+} = require('../dist/realtime/realtime.gateway');
 
 const snapshot = { online: 1, store: 'memory', updatedAt: '2026-01-01T00:00:00.000Z' };
 
@@ -41,7 +47,7 @@ function createClient() {
 }
 
 beforeEach(() => {
-jwt = {
+  jwt = {
     verifyAsync: async () => ({ sub: 'user-1', jti: 'jti-1', tv: 0 }),
   };
   validateSessionCalls = [];
@@ -152,10 +158,24 @@ test('handleJoinMap derruba o socket quando a sessão deixa de ser válida', asy
   assert.equal(client.disconnected, true);
 });
 
+test('handleJoinMap ignora mapa inválido sem entrar em sala arbitrária', async () => {
+  const client = await connect();
+
+  for (const mapId of ['', 'mapa/com-plicado', 'a'.repeat(65), null, 42]) {
+    await gateway.handleJoinMap(client, { mapId });
+  }
+
+  assert.deepEqual(client.joined, []);
+  assert.equal(client.data.mapId, undefined);
+  assert.equal(client.disconnected, false);
+});
+
 test('handleMove aceita o movimento quando a revalidação confirma a sessão', async () => {
   const client = await connect();
   client.data.sessionValidatedAt = Date.now() - SESSION_REVALIDATION_MS - 1000;
 
+  // O move exige join prévio no mesmo mapa (issue #30, M6).
+  await gateway.handleJoinMap(client, { mapId: 'mapa-1' });
   await gateway.handleMove(client, { x: 3, y: 4, mapId: 'mapa-1' });
 
   assert.equal(validateSessionCalls.length, 2);
@@ -176,4 +196,72 @@ test('handleMove derruba o socket suspenso no meio da sessão sem repassar o mov
   assert.deepEqual(client.roomEmits, []);
   assert.deepEqual(client.emitted.at(-1), { event: 'session:ended', data: { reason: 'account-unavailable' } });
   assert.equal(client.disconnected, true);
+});
+
+test('handleMove sem join prévio é descartado em silêncio', async () => {
+  const client = await connect();
+
+  await gateway.handleMove(client, { x: 3, y: 4, mapId: 'mapa-1' });
+
+  assert.deepEqual(client.roomEmits, []);
+  assert.equal(client.disconnected, false);
+});
+
+test('handleMove para outro mapa que não o do join é descartado', async () => {
+  const client = await connect();
+
+  await gateway.handleJoinMap(client, { mapId: 'mapa-1' });
+  await gateway.handleMove(client, { x: 3, y: 4, mapId: 'mapa-2' });
+
+  assert.deepEqual(client.roomEmits, []);
+  assert.equal(client.disconnected, false);
+});
+
+test('handleMove descarta coordenadas inválidas ou fora do mundo', async () => {
+  const client = await connect();
+
+  await gateway.handleJoinMap(client, { mapId: 'mapa-1' });
+  for (const position of [
+    { x: Number.NaN, y: 4 },
+    { x: 3, y: Number.POSITIVE_INFINITY },
+    { x: WORLD_COORDINATE_LIMIT + 1, y: 0 },
+    { x: 0, y: -WORLD_COORDINATE_LIMIT - 1 },
+    { x: '3', y: 4 },
+  ]) {
+    await gateway.handleMove(client, { ...position, mapId: 'mapa-1' });
+  }
+
+  assert.deepEqual(client.roomEmits, []);
+  assert.equal(client.disconnected, false);
+});
+
+test('handleMove descarta mapa inválido mesmo com join prévio válido', async () => {
+  const client = await connect();
+
+  await gateway.handleJoinMap(client, { mapId: 'mapa-1' });
+  await gateway.handleMove(client, { x: 3, y: 4, mapId: '../mapa-1' });
+
+  assert.deepEqual(client.roomEmits, []);
+  assert.equal(client.disconnected, false);
+});
+
+test('isValidMapId aceita só identificadores simples e limitados', () => {
+  assert.equal(isValidMapId('mapa-1'), true);
+  assert.equal(isValidMapId('A_B-2'), true);
+  assert.equal(isValidMapId(''), false);
+  assert.equal(isValidMapId('mapa/1'), false);
+  assert.equal(isValidMapId('-mapa'), false);
+  assert.equal(isValidMapId('a'.repeat(64)), true);
+  assert.equal(isValidMapId('a'.repeat(65)), false);
+  assert.equal(isValidMapId(null), false);
+  assert.equal(isValidMapId(42), false);
+});
+
+test('isValidWorldPosition aceita só números finitos dentro do limite', () => {
+  assert.equal(isValidWorldPosition(0, 0), true);
+  assert.equal(isValidWorldPosition(WORLD_COORDINATE_LIMIT, -WORLD_COORDINATE_LIMIT), true);
+  assert.equal(isValidWorldPosition(WORLD_COORDINATE_LIMIT + 1, 0), false);
+  assert.equal(isValidWorldPosition(Number.NaN, 0), false);
+  assert.equal(isValidWorldPosition(0, Number.POSITIVE_INFINITY), false);
+  assert.equal(isValidWorldPosition('0', 0), false);
 });
