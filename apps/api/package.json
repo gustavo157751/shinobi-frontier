@@ -10,7 +10,8 @@
     "test": "node --test test/*.test.cjs",
     "prisma:generate": "node scripts/prisma-dev.cjs generate --schema prisma/schema.prisma",
     "prisma:migrate": "node scripts/prisma-dev.cjs migrate dev --schema prisma/schema.prisma --name init",
-    "prisma:migrate:deploy": "node scripts/prisma-dev.cjs migrate deploy --schema prisma/schema.prisma"
+    "prisma:migrate:deploy": "node scripts/prisma-dev.cjs migrate deploy --schema prisma/schema.prisma",
+    "prisma:baseline": "node scripts/prisma-dev.cjs migrate resolve --applied 20261204000003_reward_grant --schema prisma/schema.prisma"
   },
   "dependencies": {
     "@nestjs/common": "^12.4.2",
