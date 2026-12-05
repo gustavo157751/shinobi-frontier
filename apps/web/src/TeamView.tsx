@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { apiFetch } from './apiFetch';
 import { Coins, Lock, Shield, Swords, UserPlus, Users, Wind, Zap } from 'lucide-react';
 
 type NinjaRole = 'VANGUARD' | 'STRIKER' | 'SUPPORT' | 'CONTROL';
@@ -63,7 +64,7 @@ const ROLE_ICON: Record<NinjaRole, typeof Shield> = {
   CONTROL: Wind,
 };
 
-export function TeamView({ api, onProgress }: { api: string; onProgress?: () => void }) {
+export function TeamView({ api, onProgress, onUnauthorized }: { api: string; onProgress?: () => void; onUnauthorized?: () => void }) {
   const [overview, setOverview] = useState<RosterOverview | null>(null);
   const [assignments, setAssignments] = useState<Record<number, string>>({});
   const [message, setMessage] = useState('');
@@ -73,10 +74,8 @@ export function TeamView({ api, onProgress }: { api: string; onProgress?: () => 
   async function load() {
     setLoading(true);
     try {
-      const response = await fetch(api + '/roster', { credentials: 'include' });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível carregar a equipe.');
-      applyOverview(data as RosterOverview);
+      const data = await apiFetch<RosterOverview>(api, '/roster', {}, onUnauthorized);
+      applyOverview(data);
       setMessage('');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Erro ao carregar a equipe.');
@@ -105,15 +104,12 @@ export function TeamView({ api, onProgress }: { api: string; onProgress?: () => 
       const slots = Object.entries(assignments)
         .filter(([, code]) => Boolean(code))
         .map(([position, code]) => ({ position: Number(position), ninjaCode: code }));
-      const response = await fetch(api + '/roster/formation', {
+      const data = await apiFetch<RosterOverview>(api, '/roster/formation', {
         method: 'PUT',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ slots }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível salvar a formação.');
-      applyOverview(data as RosterOverview);
+      }, onUnauthorized);
+      applyOverview(data);
       setMessage('Formação salva. O bônus entra no próximo confronto.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Erro ao salvar a formação.');
@@ -126,14 +122,11 @@ export function TeamView({ api, onProgress }: { api: string; onProgress?: () => 
     setBusy(true);
     setMessage('');
     try {
-      const response = await fetch(api + '/roster/recruit', {
+      const data = await apiFetch<{ ninja?: { name?: string } }>(api, '/roster/recruit', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ninjaCode: code }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível recrutar.');
+      }, onUnauthorized);
       setMessage(`${data.ninja?.name ?? 'Ninja'} entrou para a sua equipe.`);
       await load();
       onProgress?.();

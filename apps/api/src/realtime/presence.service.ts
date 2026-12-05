@@ -20,12 +20,21 @@ export type PresenceSnapshot = {
  *
  * A contagem é "melhor esforço": se o Redis ficar indisponível no meio da
  * sessão, a fonte passa a ser a memória local desta instância.
+ *
+ * Failover/failback (issue #30, M5): o mapa local `connections` é a fonte
+ * da verdade desta instância. Quando o store ativo muda (Redis cai ou
+ * volta), o novo store é repopulado a partir dele — antes, o `join` só
+ * escrevia no store ativo do momento e a troca de fonte deixava a
+ * contagem furada até o próximo heartbeat de cada conexão. O `snapshot`
+ * ainda usa o maior entre a contagem do store e os jogadores locais,
+ * para não subcontar durante a transição.
  */
 @Injectable()
 export class PresenceService {
   private readonly connections = new Map<string, Set<string>>();
   private readonly memoryStore = new MemoryPresenceStore();
   private readonly redisStore: RedisPresenceStore;
+  private lastActiveStore: 'redis' | 'memory' | null = null;
 
   constructor(private readonly redis: RedisService) {
     this.redisStore = new RedisPresenceStore(redis);
@@ -66,8 +75,14 @@ export class PresenceService {
   }
 
   async snapshot(): Promise<PresenceSnapshot> {
+    const store = await this.activeStore();
+    const counted = await store.count();
     return {
-      online: await this.activeStore().count(),
+      // Durante a transição entre fontes o store pode ainda não ter
+      // todas as conexões locais (a repopulação é assíncrona): o piso
+      // é o que esta instância sabe que está online. O Redis conta
+      // todas as instâncias, por isso o máximo — nunca a soma.
+      online: Math.max(counted, this.localPlayers()),
       store: this.redis.isAvailable() ? 'redis' : 'memory',
       updatedAt: new Date().toISOString(),
     };
@@ -78,7 +93,31 @@ export class PresenceService {
     return this.connections.size;
   }
 
-  private activeStore(): PresenceStore {
-    return this.redis.isAvailable() ? this.redisStore : this.memoryStore;
+  /**
+   * Store ativo no momento, repopulado a partir do mapa local quando a
+   * fonte muda. A repopulação re-registra cada conexão viva desta
+   * instância no novo store; uma falha aqui não derruba o `join` nem o
+   * `snapshot` — o próximo heartbeat completa a recuperação.
+   */
+  private async activeStore(): Promise<PresenceStore> {
+    const label: 'redis' | 'memory' = this.redis.isAvailable() ? 'redis' : 'memory';
+    const store = label === 'redis' ? this.redisStore : this.memoryStore;
+    if (label !== this.lastActiveStore) {
+      this.lastActiveStore = label;
+      await this.repopulate(store);
+    }
+    return store;
+  }
+
+  private async repopulate(store: PresenceStore): Promise<void> {
+    for (const [userId, connectionIds] of this.connections) {
+      for (const connectionId of connectionIds) {
+        try {
+          await store.add(userId, connectionId);
+        } catch {
+          // Melhor esforço: o heartbeat de cada conexão repõe o resto.
+        }
+      }
+    }
   }
 }

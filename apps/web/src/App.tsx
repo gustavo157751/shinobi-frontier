@@ -7,6 +7,7 @@ import { InventoryView } from './InventoryView';
 import { TalentsView } from './TalentsView';
 import { CraftingView } from './CraftingView';
 import type { Battle, BattleState, Character, CombatReward } from './types';
+import { ApiError, apiFetch } from './apiFetch';
 
 const paths = [
   ['SHADOW_BLADE', 'L+ómina das Sombras'],
@@ -34,7 +35,17 @@ export default function App() {
   const [battle, setBattle] = useState<Battle | null>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
-  const presence = useWorldPresence(authenticated && Boolean(character));
+  // Fim de sessão (issue #30, M24): o socket avisa quando a sessão morre
+  // no meio da partida, e o 401 das chamadas REST faz o mesmo — a UI não
+  // pode seguir logada com o mundo offline.
+  function handleSessionEnded() {
+    setAuthenticated(false);
+    setCharacter(null);
+    setBattle(null);
+    setMessage('Sua sessão foi encerrada. Entre novamente.');
+  }
+
+  const presence = useWorldPresence(authenticated && Boolean(character), { onSessionEnded: handleSessionEnded });
 
   useEffect(() => {
     localStorage.removeItem('sf_token');
@@ -45,35 +56,38 @@ export default function App() {
     const token = new URLSearchParams(window.location.search).get('token');
     if (token) {
       window.history.replaceState({}, '', window.location.pathname);
-      fetch(api + '/auth/verify', {
+      apiFetch(api, '/auth/verify', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        credentials: 'include', body: JSON.stringify({ token }),
+        body: JSON.stringify({ token }),
       })
-        .then(async (response) => {
+        .then(() => {
           if (!cancelled) {
             setMode('login');
-            setVerificationPending(!response.ok);
-            setMessage(response.ok
-              ? 'E-mail confirmado! Entre com sua senha.'
-              : 'Link de verificação inválido ou expirado. Peça um novo link abaixo.');
+            setVerificationPending(false);
+            setMessage('E-mail confirmado! Entre com sua senha.');
           }
         })
         .catch(() => {
-          if (!cancelled) setMessage('Não foi possível confirmar o e-mail. Tente novamente.');
+          if (!cancelled) {
+            setMode('login');
+            setVerificationPending(true);
+            setMessage('Link de verificação inválido ou expirado. Peça um novo link abaixo.');
+          }
         });
     }
 
-    fetch(api + '/auth/me', { credentials: 'include' })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const data = await response.json() as { character: Character | null };
+    apiFetch<{ character: Character | null }>(api, '/auth/me', {}, handleSessionEnded)
+      .then(async (data) => {
         if (!cancelled) {
           setCharacter(data.character);
           setAuthenticated(Boolean(data.character));
         }
       })
-      .catch(() => {
-        if (!cancelled) setMessage('N+úo foi poss+¡vel alcan+ºar a API. Confira se o servidor est+í online e se VITE_API_URL est+í correto.');
+      .catch((error) => {
+        // 401 aqui só diz que não há sessão: segue para o login sem alarde.
+        if (!cancelled && !(error instanceof ApiError && error.status === 401)) {
+          setMessage('Não foi possível alcançar a API. Confira se o servidor está online e se VITE_API_URL está correto.');
+        }
       })
       .finally(() => {
         if (!cancelled) setAuthChecking(false);
@@ -86,20 +100,10 @@ export default function App() {
     event.preventDefault();
     setMessage('Conectando...');
     try {
-      const response = await fetch(api + '/auth/' + mode, {
+      const data = await apiFetch<{ character: Character; message?: string | string[] }>(api, '/auth/' + mode, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify(mode === 'register' ? { email, password, characterName: name, path } : { email, password }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        // 403 no login = e-mail ainda não confirmado: oferece o reenvio.
-        if (mode === 'login' && response.status === 403) {
-          setVerificationPending(true);
-          throw new Error('Confirme seu e-mail antes de entrar. Não recebeu o link? Peça um novo abaixo.');
-        }
-        throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Falha na autenticação.');
-      }
+      }, handleSessionEnded);
       // O registro não cria sessão: a conta só entra depois de confirmar o e-mail.
       if (mode === 'register') {
         setVerificationPending(true);
@@ -111,6 +115,12 @@ export default function App() {
       setPassword('');
       setMessage('');
     } catch (error) {
+      // 403 no login = e-mail ainda não confirmado: oferece o reenvio.
+      if (error instanceof ApiError && mode === 'login' && error.status === 403) {
+        setVerificationPending(true);
+        setMessage('Confirme seu e-mail antes de entrar. Não recebeu o link? Peça um novo abaixo.');
+        return;
+      }
       setMessage(error instanceof TypeError
         ? 'N+úo foi poss+¡vel alcan+ºar a API. Confira se o servidor est+í online e se VITE_API_URL est+í correto.'
         : error instanceof Error ? error.message : 'Erro de conex+úo.');
@@ -120,11 +130,10 @@ export default function App() {
   async function resendVerification() {
     setMessage('Enviando...');
     try {
-      const response = await fetch(api + '/auth/verify/resend', {
+      await apiFetch(api, '/auth/verify/resend', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        credentials: 'include', body: JSON.stringify({ email }),
-      });
-      if (!response.ok) throw new Error('Não foi possível reenviar. Tente novamente em instantes.');
+        body: JSON.stringify({ email }),
+      }, handleSessionEnded);
       setMessage('Se o e-mail estiver cadastrado e ainda não confirmado, um novo link foi enviado.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Erro de conexão.');
@@ -157,20 +166,11 @@ export default function App() {
     setBusy(true);
     setMessage('');
     try {
-      const response = await fetch(api + pathname, {
+      const data = await apiFetch<CombatResponse>(api, pathname, {
         method: body ? 'POST' : 'GET',
-        credentials: 'include',
         headers: body ? { 'Content-Type': 'application/json' } : {},
         ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-      const data = await response.json() as CombatResponse;
-      if (!response.ok) {
-        if (response.status === 401) {
-          setAuthenticated(false);
-          setCharacter(null);
-        }
-        throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'N+úo foi poss+¡vel atualizar o confronto.');
-      }
+      }, handleSessionEnded);
       setBattle(data.battle);
       if (data.character) saveSession(data.character);
       return data;
@@ -192,14 +192,13 @@ export default function App() {
   /** Rel+¬ o personagem ap+¦s gastar ry+ì ou ganhar recompensa em outra tela. */
   async function refreshCharacter() {
     try {
-      const response = await fetch(api + '/auth/me', { credentials: 'include' });
-      if (!response.ok) return;
-      const data = await response.json() as { character: Character | null };
+      const data = await apiFetch<{ character: Character | null }>(api, '/auth/me', {}, handleSessionEnded);
       if (data.character) setCharacter(data.character);
     } catch {
-      // Mant+®m o estado atual se a API estiver momentaneamente indispon+¡vel.
+      // Mantém o estado atual se a API estiver momentaneamente indisponível.
     }
   }
+
 
   const className = paths.find((item) => item[0] === character?.path)?.[1] || 'Shinobi';
 
@@ -210,7 +209,7 @@ export default function App() {
   }
 
   return <div className="shell"><header><b><i>SF</i> SHINOBI FRONTIER</b><span className={presence.connected ? 'presence connected' : 'presence'}><b>ÔùÅ</b> {presence.connected ? (presence.online === null ? 'SINCRONIZANDO MUNDO' : presence.online + ' SHINOBI ONLINE') : 'MUNDO OFFLINE'} <button onClick={() => void logout()}>SAIR</button></span></header><div className="layout"><nav><small>MUNDO</small><button className={view === 'village' ? 'nav-link active' : 'nav-link'} onClick={() => setView('village')}><Shield/> Vila Central</button><button className="nav-link" onClick={openCombat}><Swords/> Combate</button><button className={view === 'missions' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('missions'); setMessage(''); }}><ScrollText/> Miss+Áes</button><button className={view === 'team' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('team'); setMessage(''); }}><Users/> Equipe</button><button className={view === 'inventory' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('inventory'); setMessage(''); }}><Backpack/> Invent+írio</button><button className={view === 'crafting' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('crafting'); setMessage(''); }}><Anvil/> Oficina</button><button className={view === 'talents' ? 'nav-link active' : 'nav-link'} onClick={() => { setView('talents'); setMessage(''); }}><Brain/> Talentos</button><footer>CAP+ìTULO 01<br/><b>O DESPERTAR</b></footer></nav><main>
-    {view === 'village' ? <><small>VILA CENTRAL -À REGI+âO DA SERRA</small><h1>Bem-vindo, {character.name}</h1><p className="muted">Seu caminho come+ºa agora, shinobi.</p><section className="banner"><small>SUA JORNADA</small><h2>Uma trilha desconhecida<br/>se abre diante de voc+¬.</h2><p>Treine, descubra sua afinidade e enfrente os perigos do vale.</p><button onClick={openCombat}>INICIAR TREINO</button><b>Õ+ì</b></section><div className="cards"><section className="card"><small>PERFIL SHINOBI</small><h2>{character.name}</h2><p>{className} -À N+¡vel {character.level}</p><div className="stats"><span><Swords/>{character.strength}<small>FOR+çA</small></span><span><Heart/>{character.vitality}<small>VITALIDADE</small></span><span><Wind/>{character.agility}<small>AGILIDADE</small></span><span><Zap/>{character.intelligence}<small>INTELIG+èNCIA</small></span></div></section><section className="card"><small>RECURSOS</small><p>Energia <b>{character.energy}/100</b></p><p>Ry+ì <b>{character.gold}</b></p><p>Caminho <b>{className}</b></p><aside>Seu personagem e sua progress+úo s+úo salvos no servidor.</aside></section></div></> : view === 'team' ? <TeamView api={api} onProgress={() => void refreshCharacter()}/> : view === 'missions' ? <MissionsView api={api} onBattle={(payload) => { setBattle(payload.battle); saveSession(payload.character); setView('combat'); setMessage(''); }} onProgress={() => void refreshCharacter()}/> : view === 'inventory' ? <InventoryView api={api} onCharacter={saveSession}/> : view === 'crafting' ? <CraftingView api={api} onCharacter={saveSession}/> : view === 'talents' ? <TalentsView api={api} onCharacter={saveSession}/> : <CombatView battle={battle} busy={busy} message={message} onStart={() => void combatRequest('/combat/start', {})} onAction={(action) => void combatRequest('/combat/action', { action })}/ >}
+    {view === 'village' ? <><small>VILA CENTRAL -À REGI+âO DA SERRA</small><h1>Bem-vindo, {character.name}</h1><p className="muted">Seu caminho come+ºa agora, shinobi.</p><section className="banner"><small>SUA JORNADA</small><h2>Uma trilha desconhecida<br/>se abre diante de voc+¬.</h2><p>Treine, descubra sua afinidade e enfrente os perigos do vale.</p><button onClick={openCombat}>INICIAR TREINO</button><b>Õ+ì</b></section><div className="cards"><section className="card"><small>PERFIL SHINOBI</small><h2>{character.name}</h2><p>{className} -À N+¡vel {character.level}</p><div className="stats"><span><Swords/>{character.strength}<small>FOR+çA</small></span><span><Heart/>{character.vitality}<small>VITALIDADE</small></span><span><Wind/>{character.agility}<small>AGILIDADE</small></span><span><Zap/>{character.intelligence}<small>INTELIG+èNCIA</small></span></div></section><section className="card"><small>RECURSOS</small><p>Energia <b>{character.energy}/100</b></p><p>Ry+ì <b>{character.gold}</b></p><p>Caminho <b>{className}</b></p><aside>Seu personagem e sua progress+úo s+úo salvos no servidor.</aside></section></div></> : view === 'team' ? <TeamView api={api} onProgress={() => void refreshCharacter()} onUnauthorized={handleSessionEnded}/> : view === 'missions' ? <MissionsView api={api} onBattle={(payload) => { setBattle(payload.battle); saveSession(payload.character); setView('combat'); setMessage(''); }} onProgress={() => void refreshCharacter()} onUnauthorized={handleSessionEnded}/> : view === 'inventory' ? <InventoryView api={api} onCharacter={saveSession} onUnauthorized={handleSessionEnded}/> : view === 'crafting' ? <CraftingView api={api} onCharacter={saveSession} onUnauthorized={handleSessionEnded}/> : view === 'talents' ? <TalentsView api={api} onCharacter={saveSession} onUnauthorized={handleSessionEnded}/> : <CombatView battle={battle} busy={busy} message={message} onStart={() => void combatRequest('/combat/start', {})} onAction={(action) => void combatRequest('/combat/action', { action })}/ >}
     </main></div></div>;
 }
 

@@ -9,12 +9,32 @@ export interface RedisAdapterClients {
   subClient: Redis;
 }
 
-const MAX_CONNECT_ATTEMPTS = 3;
+/**
+ * Backoff de reconexão do Redis (issue #30, M4): exponencial com teto de
+ * 30s e SEM corte definitivo. Antes, `retryStrategy` retornava `null`
+ * após 3 tentativas e o ioredis parava de reconectar para sempre — o
+ * status ficava em `unavailable` até o próximo restart, mesmo com o
+ * Redis de volta ao ar.
+ */
+export const REDIS_RECONNECT_BASE_DELAY_MS = 250;
+export const REDIS_MAX_RETRY_DELAY_MS = 30_000;
+
+export function redisRetryDelayMs(attempt: number): number {
+  const safeAttempt = Math.max(1, Math.floor(attempt) || 1);
+  return Math.min(REDIS_RECONNECT_BASE_DELAY_MS * 2 ** (safeAttempt - 1), REDIS_MAX_RETRY_DELAY_MS);
+}
 
 /**
  * Conexão Redis opcional. Redis é infraestrutura auxiliar (presença, cache e
  * filas): se `REDIS_URL` não estiver definida ou o servidor estiver fora do ar,
  * a API continua funcionando com os recursos locais em memória.
+ *
+ * Recuperação (issue #30, M4): o `retryStrategy` nunca devolve `null`, então
+ * o ioredis segue tentando sozinho; além disso, o evento `ready` restaura o
+ * status para `connected` e uma falha no boot (ou no meio da operação)
+ * agenda uma nova tentativa com backoff. Recriar o adapter Socket.IO ao
+ * recuperar NÃO faz parte deste PR: isso toca `main.ts`, que a PR #47
+ * (aberta) modifica — fica como follow-up após o merge dela.
  */
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
@@ -24,6 +44,9 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   private lastError: string | null = null;
   private redisUrl: string | null = null;
   private adapterClients: RedisAdapterClients | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectAttempts = 0;
+  private destroyed = false;
 
   async onModuleInit() {
     const url = process.env.REDIS_URL?.trim();
@@ -39,13 +62,24 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       enableOfflineQueue: false,
       maxRetriesPerRequest: 1,
       connectTimeout: 2000,
-      retryStrategy: (attempt) => (attempt > MAX_CONNECT_ATTEMPTS ? null : attempt * 250),
+      retryStrategy: (attempt) => redisRetryDelayMs(attempt),
     });
     client.on('error', (error: Error) => {
       this.lastError = error.message;
     });
+    // O ioredis reconecta sozinho (retryStrategy sem corte); o `ready`
+    // é o que traz o status de volta para `connected` — antes só havia
+    // o `end` marcando `unavailable`, sem nada no caminho de volta.
+    client.on('ready', () => {
+      this.reconnectAttempts = 0;
+      if (this.status !== 'connected') {
+        this.status = 'connected';
+        this.logger.log('Conexão Redis (re)estabelecida.');
+      }
+    });
     client.on('end', () => {
       if (this.status === 'connected') this.status = 'unavailable';
+      this.scheduleReconnect();
     });
     this.client = client;
 
@@ -58,10 +92,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       this.status = 'unavailable';
       this.lastError = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Redis indisponível (${this.lastError}); seguindo com memória local.`);
+      this.scheduleReconnect();
     }
   }
 
   async onModuleDestroy() {
+    this.destroyed = true;
+    this.clearReconnectTimer();
     if (this.adapterClients) {
       for (const adapterClient of [this.adapterClients.pubClient, this.adapterClients.subClient]) {
         adapterClient.removeAllListeners();
@@ -95,7 +132,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Os clientes conectam sozinhos (sem lazyConnect, como nos exemplos
    * oficiais do adapter) e têm listener de 'error' para uma queda do Redis
    * não derrubar o processo com exceção não tratada. As tentativas de
-   * reconexão são limitadas como no cliente principal.
+   * reconexão não têm mais corte definitivo (issue #30, M4).
    */
   createAdapterClients(): RedisAdapterClients | null {
     if (this.adapterClients) return this.adapterClients;
@@ -103,7 +140,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     const pubClient = new Redis(this.redisUrl, {
       maxRetriesPerRequest: 1,
       connectTimeout: 2000,
-      retryStrategy: (attempt) => (attempt > MAX_CONNECT_ATTEMPTS ? null : attempt * 250),
+      retryStrategy: (attempt) => redisRetryDelayMs(attempt),
     });
     const onError = (error: Error) => {
       this.logger.warn(`Adapter Redis indisponível (${error.message}); broadcasts ficam na instância local.`);
@@ -117,7 +154,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Executa uma operação apenas quando o Redis está disponível. Falhas de rede
-   * degradam a conexão em vez de derrubar a requisição que a originou.
+   * degradam a conexão em vez de derrubar a requisição que a originou, e
+   * agendam a recuperação em vez de deixar o status travado em `unavailable`.
    */
   async withClient<T>(operation: (client: Redis) => Promise<T>): Promise<T | null> {
     if (!this.client || this.status !== 'connected') return null;
@@ -127,6 +165,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       this.status = 'unavailable';
       this.lastError = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Falha ao operar no Redis (${this.lastError}); degradando para memória local.`);
+      this.scheduleReconnect();
       return null;
     }
   }
@@ -136,5 +175,48 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     const pong = await this.withClient((client) => client.ping());
     if (pong === 'PONG') return { status: 'connected' };
     return { status: 'unavailable', ...(this.lastError ? { error: this.lastError } : {}) };
+  }
+
+  /**
+   * Agenda uma tentativa de reconexão com backoff (teto de 30s). Não faz
+   * nada quando o Redis nunca foi configurado, quando já há um timer
+   * pendente ou quando o serviço foi destruído. Se o ioredis já estiver
+   * reconectando por conta própria, a tentativa é dispensada.
+   */
+  private scheduleReconnect(): void {
+    if (!this.redisUrl || !this.client || this.destroyed || this.reconnectTimer) return;
+    this.reconnectAttempts += 1;
+    const delayMs = redisRetryDelayMs(this.reconnectAttempts);
+    this.logger.warn(`Tentando reconectar ao Redis em ${delayMs}ms (tentativa ${this.reconnectAttempts}).`);
+    const timer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.attemptReconnect();
+    }, delayMs);
+    // Não segura o processo (nem os testes) só por causa do timer.
+    if (typeof timer.unref === 'function') timer.unref();
+    this.reconnectTimer = timer;
+  }
+
+  private async attemptReconnect(): Promise<void> {
+    if (this.destroyed || !this.client) return;
+    // O ioredis já está no meio de uma reconexão: o `ready` dele resolve.
+    if (['connecting', 'reconnecting', 'ready'].includes(this.client.status)) return;
+    try {
+      await this.client.connect();
+      await this.client.ping();
+      this.reconnectAttempts = 0;
+      this.status = 'connected';
+      this.logger.log('Conexão Redis restabelecida após falha.');
+    } catch (error) {
+      this.lastError = error instanceof Error ? error.message : String(error);
+      this.scheduleReconnect();
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 }

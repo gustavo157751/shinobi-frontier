@@ -32,26 +32,41 @@ export class RosterService implements OnModuleInit {
    * Mantém a tabela `Ninja` sincronizada com o catálogo versionado no código.
    * O catálogo é a fonte da verdade; o banco só guarda as referências usadas
    * pelas posses dos personagens.
+   *
+   * Transacional (issue #30, M16): upserts e prune rodam na mesma transação
+   * Serializable, com retry (mesmo padrão de `recruit`/`setFormation`) — sem
+   * ela, um boot concorrente ou uma falha no meio do loop podia deixar o
+   * banco com metade do catálogo. O prune remove só ninjas fora do catálogo
+   * que NÃO tenham donos (`owners: { none: {} }`): um ninja recrutado por
+   * qualquer personagem nunca é apagado, mesmo que saia do catálogo no código.
    */
   async ensureCatalogue() {
-    for (const ninja of NINJA_CATALOGUE) {
-      await this.prisma.ninja.upsert({
-        where: { code: ninja.code },
-        update: {
-          name: ninja.name,
-          role: ninja.role,
-          rarity: ninja.rarity,
-          description: ninja.description,
-        },
-        create: {
-          code: ninja.code,
-          name: ninja.name,
-          role: ninja.role,
-          rarity: ninja.rarity,
-          description: ninja.description,
-        },
+    const codes = NINJA_CATALOGUE.map((ninja) => ninja.code);
+    await withSerializableRetry(() =>
+      this.prisma.$transaction(async (tx) => {
+      for (const ninja of NINJA_CATALOGUE) {
+        await tx.ninja.upsert({
+          where: { code: ninja.code },
+          update: {
+            name: ninja.name,
+            role: ninja.role,
+            rarity: ninja.rarity,
+            description: ninja.description,
+          },
+          create: {
+            code: ninja.code,
+            name: ninja.name,
+            role: ninja.role,
+            rarity: ninja.rarity,
+            description: ninja.description,
+          },
+        });
+      }
+      await tx.ninja.deleteMany({
+        where: { code: { notIn: codes }, owners: { none: {} } },
       });
-    }
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }),
+    );
   }
 
   async catalog(userId: string) {

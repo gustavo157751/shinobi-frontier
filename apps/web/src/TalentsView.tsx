@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiFetch } from './apiFetch';
 import { Brain, Coins, Lock, Sparkles, Zap } from 'lucide-react';
 import type { Character } from './types';
 
@@ -30,9 +31,10 @@ type TalentsOverview = {
 
 type LearnResponse = { talent: { code: string; name: string }; character: Character };
 
-export function TalentsView({ api, onCharacter }: {
+export function TalentsView({ api, onCharacter, onUnauthorized }: {
   api: string;
   onCharacter: (character: Character) => void;
+  onUnauthorized?: () => void;
 }) {
   const [overview, setOverview] = useState<TalentsOverview | null>(null);
   const [message, setMessage] = useState('');
@@ -42,10 +44,8 @@ export function TalentsView({ api, onCharacter }: {
   async function load() {
     setLoading(true);
     try {
-      const response = await fetch(api + '/talents', { credentials: 'include' });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível carregar os talentos.');
-      setOverview(data as TalentsOverview);
+      const data = await apiFetch<TalentsOverview>(api, '/talents', {}, onUnauthorized);
+      setOverview(data);
       setMessage('');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Erro ao carregar os talentos.');
@@ -60,15 +60,11 @@ export function TalentsView({ api, onCharacter }: {
     setBusy(code);
     setMessage('');
     try {
-      const response = await fetch(api + '/talents/learn', {
+      const result = await apiFetch<LearnResponse>(api, '/talents/learn', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ talentCode: code }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível aprender o talento.');
-      const result = data as LearnResponse;
+      }, onUnauthorized);
       setMessage(`${result.talent.name} aprendido.`);
       onCharacter(result.character);
       await load();

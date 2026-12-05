@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiFetch } from './apiFetch';
 import { Anvil, Coins, Hammer, Lock, Package, Zap } from 'lucide-react';
 import type { Character } from './types';
 
@@ -29,9 +30,10 @@ type CraftResponse = {
   character: Character;
 };
 
-export function CraftingView({ api, onCharacter }: {
+export function CraftingView({ api, onCharacter, onUnauthorized }: {
   api: string;
   onCharacter: (character: Character) => void;
+  onUnauthorized?: () => void;
 }) {
   const [overview, setOverview] = useState<CraftingOverview | null>(null);
   const [message, setMessage] = useState('');
@@ -41,10 +43,8 @@ export function CraftingView({ api, onCharacter }: {
   async function load() {
     setLoading(true);
     try {
-      const response = await fetch(api + '/crafting', { credentials: 'include' });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível carregar a oficina.');
-      setOverview(data as CraftingOverview);
+      const data = await apiFetch<CraftingOverview>(api, '/crafting', {}, onUnauthorized);
+      setOverview(data);
       setMessage('');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Erro ao carregar a oficina.');
@@ -59,15 +59,11 @@ export function CraftingView({ api, onCharacter }: {
     setBusy(code);
     setMessage('');
     try {
-      const response = await fetch(api + '/crafting/craft', {
+      const result = await apiFetch<CraftResponse>(api, '/crafting/craft', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ recipeCode: code }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível forjar o item.');
-      const result = data as CraftResponse;
+      }, onUnauthorized);
       setMessage(`${result.output.name} forjado com sucesso.`);
       onCharacter(result.character);
       await load();

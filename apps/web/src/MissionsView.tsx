@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiFetch } from './apiFetch';
 import { CheckCircle2, Coins, Hourglass, Lock, ScrollText, Swords, Zap } from 'lucide-react';
 import type { Battle, Character } from './types';
 
@@ -33,10 +34,11 @@ type AcceptResponse = {
   mission: { code: string; name: string; energyCost: number };
 };
 
-export function MissionsView({ api, onBattle, onProgress }: {
+export function MissionsView({ api, onBattle, onProgress, onUnauthorized }: {
   api: string;
   onBattle: (payload: { battle: Battle; character: Character }) => void;
   onProgress?: () => void;
+  onUnauthorized?: () => void;
 }) {
   const [overview, setOverview] = useState<MissionsOverview | null>(null);
   const [message, setMessage] = useState('');
@@ -46,10 +48,8 @@ export function MissionsView({ api, onBattle, onProgress }: {
   async function load() {
     setLoading(true);
     try {
-      const response = await fetch(api + '/missions', { credentials: 'include' });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível carregar as missões.');
-      setOverview(data as MissionsOverview);
+      const data = await apiFetch<MissionsOverview>(api, '/missions', {}, onUnauthorized);
+      setOverview(data);
       setMessage('');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Erro ao carregar as missões.');
@@ -64,15 +64,11 @@ export function MissionsView({ api, onBattle, onProgress }: {
     setBusy(code);
     setMessage('');
     try {
-      const response = await fetch(api + '/missions/accept', {
+      const accepted = await apiFetch<AcceptResponse>(api, '/missions/accept', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ missionCode: code }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(Array.isArray(data.message) ? data.message[0] : data.message || 'Não foi possível aceitar a missão.');
-      const accepted = data as AcceptResponse;
+      }, onUnauthorized);
       setMessage(`${accepted.mission.name} aceita. O confronto vai começar.`);
       onProgress?.();
       onBattle({ battle: accepted.battle, character: accepted.character });
