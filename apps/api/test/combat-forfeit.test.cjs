@@ -27,7 +27,7 @@ function battleState({ enemyHp = 10, playerHp = 120, mission } = {}) {
  * Prisma mínimo em memória para o `forfeit`: cobre a virada condicional
  * ACTIVE→DEFEAT, a liberação da missão e o replay da batalha já encerrada.
  */
-function createStore({ finishedBattle = null, missionRecord = null, state: battleStateOverride } = {}) {
+function createStore({ flipCount = 1, finishedBattle = null, missionRecord = null, state: battleStateOverride } = {}) {
   const state = {
     character: {
       id: 'character-1',
@@ -70,6 +70,10 @@ function createStore({ finishedBattle = null, missionRecord = null, state: battl
       updateMany: async ({ where, data }) => {
         if (state.battle.id !== where.id) return { count: 0 };
         if (where.status && state.battle.status !== where.status) return { count: 0 };
+        // Virada perdida (flipCount 0, como no combat-act.test.cjs): um
+        // act/forfeit concorrente já encerrou a batalha e o isolamento
+        // rebaixado devolve count 0 sem tocar na linha.
+        if (flipCount === 0) return { count: 0 };
         state.battle = { ...state.battle, ...data, updatedAt: new Date() };
         return { count: 1 };
       },
@@ -137,6 +141,11 @@ test('forfeit sem confronto ativo responde 404', async () => {
 
 test('forfeit após encerramento concorrente devolve a batalha final sem tocar na missão', async () => {
   ({ state, prisma } = createStore({
+    // A virada desta tentativa perde: o act concorrente já encerrou a
+    // batalha como VICTORY. A batalha segue ACTIVE no snapshot — marcar
+    // VICTORY aqui faria o findFirst não encontrá-la e o forfeit cairia
+    // em 404 em vez de devolver o resultado existente.
+    flipCount: 0,
     battleStateOverride: battleState({ enemyHp: 0, mission: { code: 'FIRST_STEPS', name: 'Primeiros passos' } }),
     finishedBattle: {
       id: 'battle-1',
@@ -147,8 +156,6 @@ test('forfeit após encerramento concorrente devolve a batalha final sem tocar n
     },
     missionRecord: { id: 'mission-1', missionCode: 'FIRST_STEPS', status: 'ACTIVE', progress: 1 },
   }));
-  // A virada desta tentativa perde: a batalha já está VICTORY.
-  state.battle.status = 'VICTORY';
   service = new CombatService(prisma);
 
   const result = await service.forfeit('user-1');
