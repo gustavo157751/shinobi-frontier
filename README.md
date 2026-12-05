@@ -52,6 +52,31 @@ cd apps/api && npm install && npm run start:dev
 cd apps/web && npm install && npm run dev
 ```
 
+### Baseline do banco (banco já existente)
+
+O CI e o `start:dev` aplicam as migrations com `prisma migrate deploy`,
+que exige a tabela de histórico `_prisma_migrations`. Um banco criado
+antes das migrations — por exemplo, com `prisma db push` — tem o schema,
+mas não o histórico, e o `deploy` falha. Nesse caso, marque a migration
+mais recente como já aplicada **antes** de rodar o `deploy`:
+
+```bash
+cd apps/api
+npm run prisma:baseline   # marca 20261204000003_reward_grant como aplicada
+npm run prisma:migrate:deploy
+```
+
+O `prisma:baseline` só marca o histórico; ele **não altera nenhuma
+tabela**. Use-o somente num banco cujo schema já corresponde às
+migrations — nunca num banco vazio ou desatualizado (nesses casos, use
+o `deploy` normal). Se a migration mais recente mudar, atualize o nome
+no script `prisma:baseline` em `apps/api/package.json` para a nova
+última migration de `apps/api/prisma/migrations`.
+
+> Após o merge da PR #47, a última migration passa a ser
+> `20261205000000_audit_ip_user_agent`; o baseline precisa ser
+> atualizado para ela.
+
 ### Segredos de desenvolvimento
 
 O `docker-compose.yml` é **só para desenvolvimento local** e não expõe
