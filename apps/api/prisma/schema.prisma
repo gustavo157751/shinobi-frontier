@@ -4,7 +4,9 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
+  // Prisma 7: a URL saiu do schema (erro P1012) e vive no prisma.config.ts
+  // para os comandos da CLI; em runtime quem conecta é o driver adapter
+  // (@prisma/adapter-pg, ver src/prisma/prisma.service.ts).
 }
 
 enum ShinobiPath {
