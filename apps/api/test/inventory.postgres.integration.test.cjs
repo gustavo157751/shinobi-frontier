@@ -72,7 +72,8 @@ async function registerAndLogin({ email, password, characterName, path }) {
 async function setupCharacter({ suffix, energy }) {
   const origin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
   const email = `inventory-${suffix}@example.com`;
-  const characterName = `Inventory${suffix}`;
+  // O DTO limita characterName a 18 caracteres: usa só o fim do sufixo.
+  const characterName = `Inventory${suffix.slice(-8)}`;
   const password = 'test-password-strong1';
 
   const { registration, cookie } = await registerAndLogin({

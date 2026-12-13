@@ -20,9 +20,9 @@ function gitBlobSha(filePath) {
   return crypto.createHash('sha1').update(Buffer.concat([header, content])).digest('hex');
 }
 
-// Catálogos com SHA registrado em catalogue-version.ts. O ninja-catalogue
-// fica fora: é um link simbólico e o SHA dele não pode ser obtido via API.
+// Catálogos com SHA registrado em catalogue-version.ts.
 const CATALOGUE_FILES = {
+  ninja: 'apps/api/src/roster/ninja-catalogue.ts',
   item: 'apps/api/src/inventory/item-catalogue.ts',
   talent: 'apps/api/src/talents/talent-catalogue.ts',
   recipe: 'apps/api/src/crafting/recipe-catalogue.ts',
@@ -43,13 +43,14 @@ test('versão do catálogo é 1 e os SHAs batem com os arquivos no repositório'
   }
 });
 
-test('SHA do ninja-catalogue não é registrado: o arquivo é um link simbólico', () => {
-  assert.equal(CATALOGUE_BLOB_SHAS.ninja, null);
-  const stat = fs.lstatSync(path.join(repositoryRoot, 'apps/api/src/roster/ninja-catalogue.ts'));
+test('SHA do ninja-catalogue está registrado e bate com o arquivo', () => {
+  // No checkout do CI o ninja-catalogue.ts é um arquivo comum (não symlink),
+  // então o SHA dele é conferível como o dos demais catálogos.
+  assert.match(CATALOGUE_BLOB_SHAS.ninja, /^[0-9a-f]{40}$/);
   assert.equal(
-    stat.isSymbolicLink(),
-    true,
-    'ninja-catalogue.ts deixou de ser symlink: registre o SHA dele em catalogue-version.ts',
+    gitBlobSha(path.join(repositoryRoot, 'apps/api/src/roster/ninja-catalogue.ts')),
+    CATALOGUE_BLOB_SHAS.ninja,
+    'ninja-catalogue.ts mudou sem atualizar catalogue-version.ts',
   );
 });
 

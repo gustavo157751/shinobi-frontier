@@ -20,7 +20,7 @@ import { PasswordResetService } from './password-reset.service';
 import { SessionRevocationService } from './session-revocation.service';
 
 export type SessionPayload = {
-  sub: string;
+  sub?: string;
   jti?: string;
   tv?: number;
   exp?: number;

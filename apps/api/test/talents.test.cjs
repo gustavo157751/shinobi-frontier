@@ -46,6 +46,10 @@ beforeEach(() => {
         return next;
       },
     },
+    // Congelamento do combate (M3): sem batalha ativa, aprender é liberado.
+    combatBattle: {
+      findFirst: async () => null,
+    },
     characterTalent: {
       findMany: async ({ where }) => state.talents
         .filter((row) => row.characterId === where.characterId)

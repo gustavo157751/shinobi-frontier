@@ -27,7 +27,7 @@ function battleState({ enemyHp = 10, playerHp = 120, mission } = {}) {
  * Prisma mínimo em memória para o `forfeit`: cobre a virada condicional
  * ACTIVE→DEFEAT, a liberação da missão e o replay da batalha já encerrada.
  */
-function createStore({ flipCount = 1, finishedBattle = null, missionRecord = null, state: battleStateOverride } = {}) {
+function createStore({ flipCount = 1, finishedBattle = null, missionRecord = null, battleStateOverride } = {}) {
   const state = {
     character: {
       id: 'character-1',

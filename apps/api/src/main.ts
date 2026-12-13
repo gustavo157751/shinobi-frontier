@@ -1,13 +1,14 @@
 import 'reflect-metadata';
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { RedisService } from './redis/redis.service';
 import { RedisIoAdapter } from './realtime/redis-io.adapter';
 import { validateEnv } from './config/env';
 import { securityHeadersMiddleware } from './config/security-headers';
 async function bootstrap() {
- const app = await NestFactory.create(AppModule);
+ const app = await NestFactory.create<NestExpressApplication>(AppModule);
  // O ConfigModule já carregou o .env em process.env; valida agora, antes
  // de servir (issue #30, M11): API_PORT numérico e WEB_ORIGIN válida, com
  // falha rápida e mensagem clara. O JWT_SECRET já é exigido pela #17.

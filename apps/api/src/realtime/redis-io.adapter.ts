@@ -26,7 +26,7 @@ import { RedisService } from '../redis/redis.service';
  * o handshake HTTP precisa cair sempre na mesma instância.
  */
 export class RedisIoAdapter extends IoAdapter {
-  private readonly logger = new Logger(RedisIoAdapter.name);
+  private readonly adapterLogger = new Logger(RedisIoAdapter.name);
 
   constructor(private readonly redis: RedisService) {
     super();
@@ -36,13 +36,13 @@ export class RedisIoAdapter extends IoAdapter {
     const server = super.createIOServer(port, options);
     const clients = this.redis.createAdapterClients();
     if (!clients) {
-      this.logger.warn(
+      this.adapterLogger.warn(
         'Socket.IO sem adapter Redis; broadcasts ficam na instância local (modo single-instance).',
       );
       return server;
     }
     server.adapter(createAdapter(clients.pubClient, clients.subClient));
-    this.logger.log('Adapter Redis do Socket.IO ativo; broadcasts cruzam instâncias.');
+    this.adapterLogger.log('Adapter Redis do Socket.IO ativo; broadcasts cruzam instâncias.');
     return server;
   }
 }
