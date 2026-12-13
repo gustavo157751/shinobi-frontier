@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { after, before, test } = require('node:test');
 
 const { EmailVerificationService } = require('../dist/auth/email-verification.service');
+const { AuthThrottleService } = require('../dist/auth/auth-throttle.service');
 
 const databaseAvailable = Boolean(process.env.DATABASE_URL);
 let app;
@@ -53,6 +54,13 @@ after(async () => {
  */
 async function registerAndLogin({ email, password, characterName, path }) {
   const origin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
+
+  // O registro tem limite de 3 tentativas/min por IP (issue #18) e este
+  // arquivo registra vários usuários do mesmo IP em sequência (o teste de
+  // auth já gasta 2, incluindo o duplicado): sem zerar os contadores, o
+  // registro do teste de talents cai no 429. É só o estado em memória da
+  // instância de teste — o limite de produção não muda.
+  app.get(AuthThrottleService).attempts.clear();
   const register = await fetch(`${baseUrl}/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },

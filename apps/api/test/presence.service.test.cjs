@@ -82,8 +82,12 @@ test('uses Redis for presence when it is available', async () => {
   const snapshot = await shared.join('user-1', 'socket-a');
   assert.equal(snapshot.store, 'redis');
   assert.equal(snapshot.online, 2, 'duas abas do mesmo jogador contam como um');
+  // A chave é escrita duas vezes: a repopulação do failover/failback (M5)
+  // re-registra as conexões locais na primeira chamada de activeStore() e
+  // o join ainda faz o add explícito. Depois vem o scan da contagem.
   assert.deepEqual(written[0], ['set', `${PRESENCE_KEY_PREFIX}:user-1:socket-a`, '1', 'EX', PRESENCE_TTL_SECONDS]);
-  assert.deepEqual(written[1], ['scan']);
+  assert.deepEqual(written[1], ['set', `${PRESENCE_KEY_PREFIX}:user-1:socket-a`, '1', 'EX', PRESENCE_TTL_SECONDS]);
+  assert.deepEqual(written[2], ['scan']);
 });
 
 test('drops the player from both stores so a failover does not leave ghosts', async () => {
