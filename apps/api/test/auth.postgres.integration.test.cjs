@@ -4,7 +4,7 @@ const { after, before, test } = require('node:test');
 const { EmailVerificationService } = require('../dist/auth/email-verification.service');
 const { AuthThrottleService } = require('../dist/auth/auth-throttle.service');
 
-const databaseAvailable = Boolean(process.env.DATABASE_URL);
+const { databaseAvailable } = require('./integration-env.cjs');
 let app;
 let baseUrl;
 

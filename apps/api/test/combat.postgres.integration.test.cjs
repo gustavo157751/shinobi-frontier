@@ -3,7 +3,7 @@ const { after, before, test } = require('node:test');
 
 const { EmailVerificationService } = require('../dist/auth/email-verification.service');
 
-const databaseAvailable = Boolean(process.env.DATABASE_URL);
+const { databaseAvailable } = require('./integration-env.cjs');
 let app;
 let baseUrl;
 
