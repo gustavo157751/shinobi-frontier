@@ -20,6 +20,9 @@ import { ConflictException } from '@nestjs/common';
  *   energia). O Postgres aborta a segunda antes mesmo do `create`; não é
  *   erro de código, é concorrência, e o cliente pode tentar de novo — quando
  *   tentar, vai ver o confronto ativo e receber o 409 do caminho comum.
+ *   O mesmo abort pode chegar com o SQLSTATE cru do Postgres (`40001`)
+ *   dependendo de como o driver adapter expõe o erro — é o mesmo conflito
+ *   e recebe o mesmo 409, nunca 500 (ver `isSerializationFailure`).
  */
 export const ACTIVE_COMBAT_CONFLICT_MESSAGE =
   'Você já tem um confronto ativo. Termine-o antes de começar outro.';
@@ -33,7 +36,7 @@ export function isActiveCombatConflict(error: unknown): boolean {
     typeof error === 'object' && error !== null
       ? (error as { code?: unknown }).code
       : undefined;
-  return code === 'P2002' || code === 'P2034';
+  return code === 'P2002' || code === 'P2034' || code === '40001';
 }
 
 /**
@@ -48,6 +51,6 @@ export function mapActiveCombatConflict(error: unknown): never {
       ? (error as { code?: unknown }).code
       : undefined;
   if (code === 'P2002') throw new ConflictException(ACTIVE_COMBAT_CONFLICT_MESSAGE);
-  if (code === 'P2034') throw new ConflictException(CONCURRENT_ACTION_MESSAGE);
+  if (code === 'P2034' || code === '40001') throw new ConflictException(CONCURRENT_ACTION_MESSAGE);
   throw error;
 }

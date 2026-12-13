@@ -33,7 +33,15 @@ export class CombatService {
   }
 
   async start(userId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    // Retry limitado em falha de serialização, como o `act` (issue #23):
+    // em Serializable, escritas concorrentes de outros fluxos (um
+    // refreshEnergy, outro jogador registrando personagem/batalha nas
+    // tabelas varridas) podem abortar a transação mesmo sem disputa pelo
+    // mesmo personagem. A transação abortada não confirmou nada — nem
+    // energia gasta, nem batalha — então tentar de novo é seguro; se uma
+    // batalha tiver nascido no meio-tempo, o caminho idempotente acima a
+    // devolve. Sem o retry, o abort virava 409/500 para o jogador.
+    return withSerializableRetry(() => this.prisma.$transaction(async (tx) => {
       const found = await tx.character.findFirst({ where: { userId } });
       if (!found) throw new NotFoundException('Personagem não encontrado.');
 
@@ -89,7 +97,7 @@ export class CombatService {
       });
 
       return { battle: presentBattle(battle), character: updatedCharacter };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(mapActiveCombatConflict);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })).catch(mapActiveCombatConflict);
   }
 
   /**

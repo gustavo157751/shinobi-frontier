@@ -8,6 +8,7 @@ import { Prisma } from '@prisma/client';
 import { MAX_ENERGY, refreshEnergy } from '../character/energy';
 import { buildBattleState, presentBattle } from '../combat/battle-state';
 import { mapActiveCombatConflict } from '../combat/single-active-combat';
+import { withSerializableRetry } from '../combat/serializable-retry';
 import { PrismaService } from '../prisma/prisma.service';
 import { loadFormationBonus } from '../roster/team-bonus';
 import { talentBonuses, mergeBonuses } from '../talents/talent-bonus';
@@ -59,7 +60,15 @@ export class MissionsService {
 
     if (!mission) throw new BadRequestException('Missão desconhecida.');
 
-    return this.prisma.$transaction(async (tx) => {
+    // Retry limitado em falha de serialização, como o `act` (issue #23):
+    // o overview concorrente grava a regeneração de energia na mesma linha
+    // de Character que esta transação Serializable lê e debita, e o
+    // Postgres pode abortar o aceite (P2034) mesmo sem outro aceite em
+    // disputa. A transação abortada não confirmou nada — nem missão
+    // marcada, nem energia gasta, nem batalha — então tentar de novo é
+    // seguro e lê a energia já regenerada. Sem o retry, abrir o quadro de
+    // missões ao mesmo tempo que aceita virava 409 para o jogador.
+    return withSerializableRetry(() => this.prisma.$transaction(async (tx) => {
       const found = await tx.character.findFirst({ where: { userId } });
       if (!found) throw new NotFoundException('Personagem não encontrado.');
 
@@ -158,7 +167,7 @@ export class MissionsService {
         battle: presentBattle(battle),
         character: updated,
       };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(mapActiveCombatConflict);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })).catch(mapActiveCombatConflict);
   }
 
   private present(
