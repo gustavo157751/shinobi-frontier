@@ -172,6 +172,31 @@ cd apps/api && npm test
 
 Os testes usam **Vitest** e cobrem autenticação, combate, presença em tempo real e regras de esquadrão, com o banco isolado por `prisma.$transaction` nos testes de integração.
 
+### Testes de integração
+
+Os arquivos `apps/api/test/*.postgres.integration.test.cjs` exercitam a API
+contra um Postgres real. Sem `DATABASE_URL` definida eles **pulam**
+localmente, para a suíte rodar sem banco de pé — mas isso significa que um
+`npm test` verde sem a variável não provou nada sobre esses testes.
+
+Para rodá-los localmente, suba os serviços do `docker-compose` (requer o
+`.env` da raiz com as senhas, a partir do `.env.example`), aplique as
+migrations e exporte as variáveis antes de testar:
+
+```bash
+docker compose up -d postgres redis
+cd apps/api
+DATABASE_URL=postgresql://shinobi:<POSTGRES_PASSWORD>@127.0.0.1:5432/shinobi_frontier?schema=public npm run prisma:migrate:deploy
+DATABASE_URL=postgresql://shinobi:<POSTGRES_PASSWORD>@127.0.0.1:5432/shinobi_frontier?schema=public \
+REDIS_URL=redis://:<REDIS_PASSWORD>@127.0.0.1:6379 \
+npm test
+```
+
+No CI o comportamento é o oposto: com `CI` setado, `DATABASE_URL` ou
+`REDIS_URL` ausente faz a suíte **falhar** na carga dos testes de integração
+(`apps/api/test/integration-env.cjs`), em vez de pular em silêncio e ficar
+verde sem testar nada.
+
 ## Contribuindo
 
 1. Abra uma issue descrevendo a mudança.
