@@ -45,6 +45,19 @@ test('P2034 is a concurrency conflict, with a retry message instead of a 500', (
   );
 });
 
+test('40001 (SQLSTATE cru de serialização) também é conflito de concorrência, nunca 500', () => {
+  assert.equal(isActiveCombatConflict(prismaError('40001')), true);
+  assert.throws(
+    () => mapActiveCombatConflict(prismaError('40001')),
+    (error) => {
+      assert.equal(error.getStatus?.(), 409);
+      assert.equal(error.message, CONCURRENT_ACTION_MESSAGE);
+      assert.doesNotMatch(error.message, /40001/);
+      return true;
+    },
+  );
+});
+
 test('other errors pass through untouched', () => {
   assert.equal(isActiveCombatConflict(prismaError('P2003')), false);
   assert.equal(isActiveCombatConflict(new Error('banco indisponível')), false);
