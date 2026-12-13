@@ -45,7 +45,7 @@ export class PresenceService {
     sessions.add(connectionId);
     this.connections.set(userId, sessions);
     // Registra cada conexão individualmente no store ativo.
-    await this.activeStore().add(userId, connectionId);
+    await (await this.activeStore()).add(userId, connectionId);
     return this.snapshot();
   }
 
@@ -71,7 +71,7 @@ export class PresenceService {
    * quando a fonte muda no meio da sessão (ex.: o Redis volta ao ar).
    */
   async heartbeat(userId: string, connectionId: string): Promise<void> {
-    await this.activeStore().heartbeat(userId, connectionId);
+    await (await this.activeStore()).heartbeat(userId, connectionId);
   }
 
   async snapshot(): Promise<PresenceSnapshot> {
