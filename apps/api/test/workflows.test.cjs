@@ -20,10 +20,10 @@ test('Dependabot cobre npm e GitHub Actions com PRs semanais (issue #30, B9)', (
 test('baseline do banco está documentado e com script (issue #30, M18)', () => {
   assert.match(
     apiPackage.scripts['prisma:baseline'],
-    /migrate resolve --applied 20261204000003_reward_grant/,
+    /migrate resolve --applied 20261214000000_integrity_checks/,
   );
   assert.match(readme, /prisma:baseline/);
-  assert.match(readme, /20261204000003_reward_grant/);
+  assert.match(readme, /20261214000000_integrity_checks/);
 });
 
 // Checks de `.github/workflows/cr.yml` (M22) e `.github/workflows/ci.yml`

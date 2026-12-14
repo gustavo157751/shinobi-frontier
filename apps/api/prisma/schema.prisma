@@ -110,6 +110,12 @@ model Character {
   rewardGrants RewardGrant[]
 
   @@index([userId])
+  // CHECKs de integridade (issue #30, M2) vivem na migration
+  // 20261214000000_integrity_checks — o Prisma não expressa CHECK:
+  // level >= 1, energy entre 0 e 100, experience/gold/premium e os
+  // atributos >= 0. Sem @@unique([userId]) por enquanto: se um personagem
+  // por conta é regra definitiva ainda está em aberto (decisão de
+  // 2026-12-14); o unique pode entrar depois numa migration pequena.
 }
 
 model Ninja {
@@ -133,6 +139,14 @@ model CharacterNinja {
   ninja       Ninja     @relation(fields: [ninjaId], references: [id])
 
   @@unique([characterId, ninjaId])
+  // Índice único parcial (Postgres) em (characterId, position)
+  // WHERE position IS NOT NULL, mais CHECKs de level/stars >= 1 e
+  // position entre 1 e 4: vivem na migration
+  // 20261214000000_integrity_checks (issue #30, M2), porque o Prisma não
+  // expressa índice parcial nem CHECK. É o índice — e não só a validação
+  // em código — que garante uma só linha por posição da formação.
+  // setFormation já troca posições em duas fases (zera todas, depois
+  // atribui), então a troca não viola o índice no meio do caminho.
 }
 
 model CharacterMission {

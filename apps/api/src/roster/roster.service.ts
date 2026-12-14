@@ -225,7 +225,22 @@ export class RosterService implements OnModuleInit {
         });
       }
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }),
-    );
+    ).catch((error: unknown) => {
+      // Índice único parcial de posição (issue #30, M2): se uma formação
+      // concorrente ocupar a posição no meio da troca, o banco recusa com
+      // P2002. É conflito de concorrência, não erro interno: 409 com
+      // mensagem clara, nunca 500. Qualquer outro erro passa adiante.
+      const code =
+        typeof error === 'object' && error !== null
+          ? (error as { code?: unknown }).code
+          : undefined;
+      if (code === 'P2002') {
+        throw new ConflictException(
+          'A formação foi alterada ao mesmo tempo. Tente novamente.',
+        );
+      }
+      throw error;
+    });
 
     return this.overview(userId);
   }
