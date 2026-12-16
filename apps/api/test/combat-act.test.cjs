@@ -278,3 +278,43 @@ test('acting with no active battle is a 404', async () => {
     },
   );
 });
+
+test('M23: golpe crítico multiplica o dano e marca o log', async () => {
+  // Sorteio controlado em 0: crítico garantido (agilidade 10 = 3%).
+  // Golpe nível 1 = 34; crítico = floor(34 × 1,5) = 51.
+  ({ state, prisma } = createStore({ enemyHp: 112 }));
+  service = new CombatService(prisma, () => 0);
+
+  const result = await service.act('user-1', 'strike');
+
+  assert.equal(result.battle.state.enemy.hp, 112 - 51);
+  const entry = result.battle.state.logs.find((log) => log.side === 'player');
+  assert.equal(entry.critical, true);
+  assert.match(entry.text, /51 de dano\. Golpe crítico!/);
+});
+
+test('M23: técnica crítica usa a fórmula nova e continua custando 25 de chakra', async () => {
+  // Técnica nível 1 = 12 + 10×3 + 1×3 = 45; crítico = floor(45 × 1,5) = 67.
+  ({ state, prisma } = createStore({ enemyHp: 112 }));
+  service = new CombatService(prisma, () => 0);
+
+  const result = await service.act('user-1', 'technique');
+
+  assert.equal(result.battle.state.enemy.hp, 112 - 67);
+  assert.equal(result.battle.state.player.chakra, 120 - 25);
+  const entry = result.battle.state.logs.find((log) => log.side === 'player');
+  assert.equal(entry.critical, true);
+  assert.match(entry.text, /67 de dano\. Golpe crítico!/);
+});
+
+test('M23: sem crítico, dano e log ficam como antes', async () => {
+  ({ state, prisma } = createStore({ enemyHp: 112 }));
+  service = new CombatService(prisma, () => 0.99);
+
+  const result = await service.act('user-1', 'strike');
+
+  assert.equal(result.battle.state.enemy.hp, 112 - 34);
+  const entry = result.battle.state.logs.find((log) => log.side === 'player');
+  assert.equal(entry.critical, undefined);
+  assert.equal(entry.text, 'Seu golpe certeiro causa 34 de dano.');
+});

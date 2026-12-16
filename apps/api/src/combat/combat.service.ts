@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 
 import { Prisma } from '@prisma/client';
 import { refreshEnergy } from '../character/energy';
@@ -7,6 +7,13 @@ import { completeMission, describeRewards, failMission, MissionCharacter } from 
 import { PrismaService } from '../prisma/prisma.service';
 import { loadFormationBonus } from '../roster/team-bonus';
 import { talentBonuses, mergeBonuses } from '../talents/talent-bonus';
+import {
+  applyCritical,
+  STRIKE_CHAKRA_RECOVERY,
+  strikeDamage,
+  TECHNIQUE_CHAKRA_COST,
+  techniqueDamage,
+} from './balance';
 import { buildBattleState, NO_TEAM, normalizeBattleState, presentBattle } from './battle-state';
 import { claimRewardGrant, CombatReward, grantedReward } from './reward-grant';
 import { withSerializableRetry } from './serializable-retry';
@@ -18,7 +25,16 @@ export { describeTeam } from './battle-state';
 
 @Injectable()
 export class CombatService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly random: () => number;
+
+  // O sorteio do crítico (M23) é do servidor; a fonte é injetável só para
+  // os testes controlarem o resultado — em produção vale o Math.random.
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() random?: () => number,
+  ) {
+    this.random = random ?? Math.random;
+  }
 
   async current(userId: string) {
     const character = await this.prisma.character.findFirst({ where: { userId }, select: { id: true } });
@@ -172,25 +188,50 @@ export class CombatService {
         const turn = state.turn;
 
         let actionText: string;
+        let critical = false;
 
+        // Balanceamento do M23 (ver balance.ts): a técnica escala com
+        // inteligência o bastante para nunca ficar atrás do golpe, e a
+        // agilidade dá chance de crítico no golpe e na técnica. O
+        // multiplicador entra depois dos bônus de formação/talentos. Num
+        // retry por falha de serialização o sorteio é refeito — a
+        // transação abortada não confirmou nada, então não há crítico
+        // "perdido" nem duplicado.
         if (action === 'technique') {
-          if (state.player.chakra < 25) throw new BadRequestException('Você precisa de 25 pontos de chakra para usar a técnica.');
-          state.player.chakra -= 25;
-          const damage = 22 + character.intelligence * 2 + character.level * 3 + team.techniqueBonus;
-          state.enemy.hp = Math.max(0, state.enemy.hp - damage);
-          actionText = 'Você libera uma técnica original e causa ' + damage + ' de dano.';
+          if (state.player.chakra < TECHNIQUE_CHAKRA_COST) {
+            throw new BadRequestException(
+              'Você precisa de ' + TECHNIQUE_CHAKRA_COST + ' pontos de chakra para usar a técnica.',
+            );
+          }
+          state.player.chakra -= TECHNIQUE_CHAKRA_COST;
+          const base = techniqueDamage({
+            intelligence: character.intelligence,
+            level: character.level,
+            techniqueBonus: team.techniqueBonus,
+          });
+          const result = applyCritical(base, character.agility, this.random());
+          critical = result.critical;
+          state.enemy.hp = Math.max(0, state.enemy.hp - result.damage);
+          actionText =
+            'Você libera uma técnica original e causa ' + result.damage + ' de dano.' + (critical ? ' Golpe crítico!' : '');
         } else if (action === 'guard') {
           const recovered = 12 + team.guardChakra;
           state.player.chakra = Math.min(state.player.maxChakra, state.player.chakra + recovered);
           actionText = 'Você firma a guarda e recupera ' + recovered + ' pontos de chakra.';
         } else {
-          const damage = 12 + character.strength * 2 + character.level * 2 + team.damageBonus;
-          state.enemy.hp = Math.max(0, state.enemy.hp - damage);
-          state.player.chakra = Math.min(state.player.maxChakra, state.player.chakra + 5);
-          actionText = 'Seu golpe certeiro causa ' + damage + ' de dano.';
+          const base = strikeDamage({
+            strength: character.strength,
+            level: character.level,
+            damageBonus: team.damageBonus,
+          });
+          const result = applyCritical(base, character.agility, this.random());
+          critical = result.critical;
+          state.enemy.hp = Math.max(0, state.enemy.hp - result.damage);
+          state.player.chakra = Math.min(state.player.maxChakra, state.player.chakra + STRIKE_CHAKRA_RECOVERY);
+          actionText = 'Seu golpe certeiro causa ' + result.damage + ' de dano.' + (critical ? ' Golpe crítico!' : '');
         }
 
-        state.logs.push({ turn, text: actionText, side: 'player' });
+        state.logs.push({ turn, text: actionText, side: 'player', ...(critical ? { critical: true } : {}) });
 
         let status = 'ACTIVE';
 
