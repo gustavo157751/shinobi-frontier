@@ -1,7 +1,13 @@
 import { Prisma } from '@prisma/client';
 import { FormationBonus } from '../roster/formation';
 
-export type BattleLog = { turn: number; text: string; side: 'player' | 'enemy' | 'system' };
+export type BattleLog = {
+  turn: number;
+  text: string;
+  side: 'player' | 'enemy' | 'system';
+  /** Presente só em acertos críticos do jogador (M23); a interface pode destacar. */
+  critical?: boolean;
+};
 
 export type BattleTeam = {
   power: number;
@@ -136,6 +142,14 @@ export function normalizeBattleState(raw: unknown): BattleState {
         && typeof (entry as { text?: unknown }).text === 'string'
         && ['player', 'enemy', 'system'].includes((entry as { side?: unknown }).side as string),
     )
+    // Só os campos conhecidos sobrevivem; `critical` só entra quando é
+    // literalmente true (M23) — estados antigos sem o campo passam iguais.
+    .map((entry) => ({
+      turn: entry.turn,
+      text: entry.text,
+      side: entry.side,
+      ...(entry.critical === true ? { critical: true } : {}),
+    }))
     .slice(-12);
 
   // O bônus da formação é opcional em estados antigos; sem ele, o bônus
