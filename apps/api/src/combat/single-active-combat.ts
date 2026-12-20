@@ -23,6 +23,13 @@ import { ConflictException } from '@nestjs/common';
  *   O mesmo abort pode chegar com o SQLSTATE cru do Postgres (`40001`)
  *   dependendo de como o driver adapter expõe o erro — é o mesmo conflito
  *   e recebe o mesmo 409, nunca 500 (ver `isSerializationFailure`).
+ * - `40P01` (deadlock detectado): o Postgres aborta uma das transações
+ *   em disputa; como o abort de serialização, é concorrência, não erro
+ *   de código — retry e, persistindo, 409.
+ * - `SF_CONCURRENT_WRITE`: a guarda do débito condicional de energia
+ *   detectou que a linha do personagem mudou entre a leitura e o débito
+ *   (outra ação confirmou primeiro). Também é concorrência — nunca o
+ *   400 de energia insuficiente, pois na leitura havia saldo.
  */
 export const ACTIVE_COMBAT_CONFLICT_MESSAGE =
   'Você já tem um confronto ativo. Termine-o antes de começar outro.';
@@ -36,7 +43,13 @@ export function isActiveCombatConflict(error: unknown): boolean {
     typeof error === 'object' && error !== null
       ? (error as { code?: unknown }).code
       : undefined;
-  return code === 'P2002' || code === 'P2034' || code === '40001';
+  return (
+    code === 'P2002' ||
+    code === 'P2034' ||
+    code === '40001' ||
+    code === '40P01' ||
+    code === 'SF_CONCURRENT_WRITE'
+  );
 }
 
 /**
@@ -51,6 +64,14 @@ export function mapActiveCombatConflict(error: unknown): never {
       ? (error as { code?: unknown }).code
       : undefined;
   if (code === 'P2002') throw new ConflictException(ACTIVE_COMBAT_CONFLICT_MESSAGE);
-  if (code === 'P2034' || code === '40001') throw new ConflictException(CONCURRENT_ACTION_MESSAGE);
+  if (
+    code === 'P2034' ||
+    code === '40001' ||
+    code === '40P01' ||
+    code === 'SF_CONCURRENT_WRITE'
+  ) {
+    throw new ConflictException(CONCURRENT_ACTION_MESSAGE);
+  }
   throw error;
 }
+

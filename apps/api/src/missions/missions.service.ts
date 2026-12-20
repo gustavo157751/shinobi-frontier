@@ -8,7 +8,7 @@ import { Prisma } from '@prisma/client';
 import { MAX_ENERGY, refreshEnergy } from '../character/energy';
 import { buildBattleState, presentBattle } from '../combat/battle-state';
 import { mapActiveCombatConflict } from '../combat/single-active-combat';
-import { withSerializableRetry } from '../combat/serializable-retry';
+import { ConcurrentWriteError, withSerializableRetry } from '../combat/serializable-retry';
 import { PrismaService } from '../prisma/prisma.service';
 import { loadFormationBonus } from '../roster/team-bonus';
 import { talentBonuses, mergeBonuses } from '../talents/talent-bonus';
@@ -143,9 +143,12 @@ export class MissionsService {
       });
 
       if (spent.count === 0) {
-        throw new BadRequestException(
-          `Faltam pontos de energia: ${mission.name} custa ${mission.energyCost} e você tem ${character.energy}.`,
-        );
+        // Na leitura havia energia (a checagem acima passou); se o débito
+        // condicional não casou, a linha mudou no meio do caminho — outra
+        // ação confirmou primeiro. É concorrência, não falta de energia:
+        // o retry relê o personagem e cai no 409 de confronto ativo ou no
+        // 400 verdadeiro, se a energia tiver caído.
+        throw new ConcurrentWriteError();
       }
 
       const updated = {
@@ -209,3 +212,4 @@ export class MissionsService {
     return typeof mission?.code === 'string' ? mission.code : null;
   }
 }
+

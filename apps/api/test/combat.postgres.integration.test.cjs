@@ -161,7 +161,10 @@ test('two concurrent combat starts charge energy once and open one battle', {
     ? { status: second.status, body: secondBody }
     : { status: first.status, body: firstBody };
   assert.equal(winner.status, 201);
-  assert.ok([201, 409].includes(loser.status));
+  assert.ok(
+    [201, 409].includes(loser.status),
+    `perdedora respondeu ${loser.status}: ${JSON.stringify(loser.body)}`,
+  );
   if (loser.status === 201) {
     assert.equal(loser.body.battle.id, winner.body.battle.id);
   } else {
@@ -172,3 +175,4 @@ test('two concurrent combat starts charge energy once and open one battle', {
   const character = await prisma.character.findUnique({ where: { id: characterId } });
   assert.equal(character.energy, 90, 'os 10 de energia só podem ser cobrados uma vez');
 });
+

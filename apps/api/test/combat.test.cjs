@@ -9,6 +9,7 @@ const {
 } = require('../dist/combat/single-active-combat');
 
 const {
+  ConcurrentWriteError,
   isSerializationFailure,
   withSerializableRetry,
 } = require('../dist/combat/serializable-retry');
@@ -58,6 +59,21 @@ test('40001 (SQLSTATE cru de serialização) também é conflito de concorrênci
   );
 });
 
+test('40P01 (deadlock) e escrita concorrente também são conflito de concorrência, nunca 500', () => {
+  for (const error of [prismaError('40P01'), new ConcurrentWriteError()]) {
+    assert.equal(isActiveCombatConflict(error), true);
+    assert.throws(
+      () => mapActiveCombatConflict(error),
+      (mapped) => {
+        assert.equal(mapped.getStatus?.(), 409);
+        assert.equal(mapped.message, CONCURRENT_ACTION_MESSAGE);
+        assert.doesNotMatch(mapped.message, /40P01|SF_CONCURRENT_WRITE/);
+        return true;
+      },
+    );
+  }
+});
+
 test('other errors pass through untouched', () => {
   assert.equal(isActiveCombatConflict(prismaError('P2003')), false);
   assert.equal(isActiveCombatConflict(new Error('banco indisponível')), false);
@@ -66,9 +82,11 @@ test('other errors pass through untouched', () => {
   assert.throws(() => mapActiveCombatConflict(new Error('banco indisponível')), /banco indisponível/);
 });
 
-test('P2034 and 40001 are serialization failures, other errors are not', () => {
+test('P2034, 40001, 40P01 e escrita concorrente são falhas de serialização; outros erros não', () => {
   assert.equal(isSerializationFailure(prismaError('P2034')), true);
   assert.equal(isSerializationFailure(prismaError('40001')), true);
+  assert.equal(isSerializationFailure(prismaError('40P01')), true);
+  assert.equal(isSerializationFailure(new ConcurrentWriteError()), true);
   assert.equal(isSerializationFailure(prismaError('P2002')), false);
   assert.equal(isSerializationFailure(new Error('banco indisponível')), false);
   assert.equal(isSerializationFailure(null), false);
@@ -114,3 +132,4 @@ test('a non-serialization error is not retried', async () => {
   );
   assert.equal(calls, 1);
 });
+

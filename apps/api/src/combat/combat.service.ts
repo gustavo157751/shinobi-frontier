@@ -16,7 +16,7 @@ import {
 } from './balance';
 import { buildBattleState, NO_TEAM, normalizeBattleState, presentBattle } from './battle-state';
 import { claimRewardGrant, CombatReward, grantedReward } from './reward-grant';
-import { withSerializableRetry } from './serializable-retry';
+import { ConcurrentWriteError, withSerializableRetry } from './serializable-retry';
 import { mapActiveCombatConflict } from './single-active-combat';
 
 type CombatAction = 'strike' | 'technique' | 'guard';
@@ -103,7 +103,12 @@ export class CombatService {
       });
 
       if (spent.count === 0) {
-        throw new BadRequestException('Você precisa de 10 pontos de energia para iniciar um confronto.');
+        // Na leitura havia energia (a checagem acima passou); se o débito
+        // condicional não casou, a linha mudou no meio do caminho — outra
+        // ação confirmou primeiro. É concorrência, não falta de energia:
+        // o retry relê o personagem e cai no caminho idempotente (batalha
+        // já aberta) ou no 400 verdadeiro, se a energia tiver caído.
+        throw new ConcurrentWriteError();
       }
 
       const updatedCharacter = { ...character, energy: character.energy - 10, energyUpdatedAt: spentAt };
@@ -414,3 +419,4 @@ export class CombatService {
     );
   }
 }
+
