@@ -1,0 +1,5 @@
+# Artefatos locais do editor/export da Godot — nunca versionar.
+.godot/
+*.import
+export/
+build/
