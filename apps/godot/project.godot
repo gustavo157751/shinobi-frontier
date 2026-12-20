@@ -1,0 +1,45 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="Shinobi Frontier"
+config/description="Cliente Godot do Shinobi Frontier (MMORPG de navegador). O servidor continua sendo a API NestJS em apps/api; este cliente só consome a API."
+run/main_scene="res://scenes/login.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+config/icon="res://icon.svg"
+
+[autoload]
+
+ApiClient="*res://scripts/api_client.gd"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+
+[shinobi]
+
+; URL base da API (com o prefixo /api). Em desenvolvimento, a API roda em
+; http://localhost:3000 (docker compose ou npm run start:dev em apps/api).
+api_url="http://localhost:3000/api"
+; A API exige o header Origin igual ao WEB_ORIGIN configurado nela
+; (TrustedFrontendGuard, proteção CSRF do cliente web). Fora do navegador
+; o cliente precisa declarar essa origem; em dev o padrão da API é
+; http://localhost:5173. No export web o navegador define a origem real
+; e este valor é ignorado — lá, WEB_ORIGIN precisa ser a origem do jogo.
+frontend_origin="http://localhost:5173"

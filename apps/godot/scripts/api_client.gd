@@ -1,0 +1,200 @@
+extends Node
+## Cliente HTTP da API do Shinobi Frontier (autoload `ApiClient`).
+##
+## A sessão da API é um cookie httpOnly (`sf_session` em dev,
+## `__Host-sf_session` em produção): o token nunca vem no corpo da
+## resposta. Fora do navegador não há cookie jar automático, então este
+## cliente captura o `Set-Cookie` do login, guarda o par nome=valor e o
+## reenvia no header `Cookie` das chamadas seguintes. A sessão dura 2h
+## (SESSION_DURATION_MS na API) e é persistida em `user://session.cfg`
+## para reabrir o jogo sem logar de novo; o logout apaga o arquivo e
+## também revoga o token no servidor (POST /auth/logout).
+##
+## Toda rota da API exige o header `Origin` igual ao WEB_ORIGIN
+## configurado nela (TrustedFrontendGuard). No editor/desktop declaramos
+## a origem de `shinobi/frontend_origin`; no export web o navegador
+## define a origem real e ignora o header manual.
+
+const SESSION_FILE := "user://session.cfg"
+const SESSION_COOKIE_NAMES: Array[String] = ["__Host-sf_session", "sf_session"]
+
+var api_url: String = ProjectSettings.get_setting(
+	"shinobi/api_url", "http://localhost:3000/api"
+)
+var frontend_origin: String = ProjectSettings.get_setting(
+	"shinobi/frontend_origin", "http://localhost:5173"
+)
+
+## Par "nome=valor" do cookie de sessão, ou "" sem sessão.
+var session_cookie: String = ""
+## Personagem da conta logada (resposta de /auth/login e /auth/me).
+var character: Dictionary = {}
+
+
+func _ready() -> void:
+	_load_session()
+
+
+func has_session() -> bool:
+	return not session_cookie.is_empty()
+
+
+## POST /auth/login — em caso de sucesso guarda cookie e personagem.
+func login(email: String, password: String) -> Dictionary:
+	var result := await _request(
+		HTTPClient.METHOD_POST, "/auth/login",
+		{"email": email, "password": password}
+	)
+	if result.ok:
+		character = result.data.get("character", {})
+	return result
+
+
+## POST /auth/register — não cria sessão: a conta só entra depois de
+## confirmar o e-mail pelo link enviado pela API.
+func register(
+	email: String, password: String, character_name: String, path: String
+) -> Dictionary:
+	return await _request(
+		HTTPClient.METHOD_POST, "/auth/register",
+		{
+			"email": email,
+			"password": password,
+			"characterName": character_name,
+			"path": path,
+		}
+	)
+
+
+## POST /auth/verify/resend — reenvia o link de confirmação de e-mail.
+func resend_verification(email: String) -> Dictionary:
+	return await _request(
+		HTTPClient.METHOD_POST, "/auth/verify/resend", {"email": email}
+	)
+
+
+## GET /auth/me — restaura/atualiza a sessão. 401 = sem sessão válida.
+func me() -> Dictionary:
+	var result := await _request(HTTPClient.METHOD_GET, "/auth/me")
+	if result.ok:
+		character = result.data.get("character", {})
+	elif result.status == 401:
+		_clear_session()
+	return result
+
+
+## POST /auth/logout — revoga o token no servidor e limpa a sessão local.
+func logout() -> Dictionary:
+	var result := await _request(HTTPClient.METHOD_POST, "/auth/logout")
+	_clear_session()
+	character = {}
+	return result
+
+
+## Faz uma chamada JSON à API.
+## Retorna {ok: bool, status: int, data: Dictionary, message: String}.
+## `status` 0 significa que a API nem respondeu (servidor fora do ar,
+## URL errada etc.); `message` já vem pronta para mostrar ao jogador.
+func _request(method: int, path: String, body: Dictionary = {}) -> Dictionary:
+	var http := HTTPRequest.new()
+	http.timeout = 15.0
+	add_child(http)
+
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"Accept: application/json",
+		"Origin: " + frontend_origin,
+	])
+	if has_session():
+		headers.append("Cookie: " + session_cookie)
+
+	var payload := "" if body.is_empty() else JSON.stringify(body)
+	var err := http.request(api_url + path, headers, method, payload)
+	if err != OK:
+		http.queue_free()
+		return _failure(0, "Não foi possível montar a requisição para a API.")
+
+	var response: Array = await http.request_completed
+	http.queue_free()
+
+	var result_code: int = response[0]
+	var status: int = response[1]
+	var response_headers: PackedStringArray = response[2]
+	var response_body: PackedByteArray = response[3]
+
+	if result_code != HTTPRequest.RESULT_SUCCESS:
+		return _failure(
+			0,
+			"Não foi possível alcançar a API em %s. Confira se o servidor está online." % api_url
+		)
+
+	_capture_session_cookie(response_headers)
+
+	var data: Dictionary = {}
+	var text := response_body.get_string_from_utf8()
+	if not text.is_empty():
+		var parsed: Variant = JSON.parse_string(text)
+		if parsed is Dictionary:
+			data = parsed
+
+	if status >= 200 and status < 300:
+		return {"ok": true, "status": status, "data": data, "message": ""}
+
+	return _failure(status, _error_message(data, status), data)
+
+
+func _failure(status: int, message: String, data: Dictionary = {}) -> Dictionary:
+	return {"ok": false, "status": status, "data": data, "message": message}
+
+
+## Erros do NestJS vêm como {"message": "..."} ou {"message": ["...", ...]}
+## (validação de DTO). Junta tudo numa frase só para a UI.
+func _error_message(data: Dictionary, status: int) -> String:
+	var message: Variant = data.get("message", "")
+	if message is Array:
+		var parts: Array[String] = []
+		for item in message:
+			parts.append(str(item))
+		if not parts.is_empty():
+			return "\n".join(parts)
+	elif message is String and not message.is_empty():
+		return message
+	return "A API respondeu com erro %d." % status
+
+
+## Procura o cookie de sessão num header Set-Cookie e guarda "nome=valor".
+## Um Set-Cookie de limpeza (logout, valor vazio) apaga a sessão local.
+func _capture_session_cookie(headers: PackedStringArray) -> void:
+	for header in headers:
+		if not header.to_lower().begins_with("set-cookie:"):
+			continue
+		var pair := header.substr("set-cookie:".length()).strip_edges()
+		pair = pair.split(";")[0].strip_edges()
+		var eq := pair.find("=")
+		if eq <= 0:
+			continue
+		var name := pair.substr(0, eq)
+		if name in SESSION_COOKIE_NAMES:
+			if pair.substr(eq + 1).is_empty():
+				_clear_session()
+			else:
+				session_cookie = pair
+				_save_session()
+
+
+func _save_session() -> void:
+	var config := ConfigFile.new()
+	config.set_value("session", "cookie", session_cookie)
+	config.save(SESSION_FILE)
+
+
+func _load_session() -> void:
+	var config := ConfigFile.new()
+	if config.load(SESSION_FILE) == OK:
+		session_cookie = str(config.get_value("session", "cookie", ""))
+
+
+func _clear_session() -> void:
+	session_cookie = ""
+	if FileAccess.file_exists(SESSION_FILE):
+		DirAccess.remove_absolute(SESSION_FILE)
