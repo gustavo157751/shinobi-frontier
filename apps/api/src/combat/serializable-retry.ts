@@ -1,13 +1,43 @@
 import { ConflictException } from '@nestjs/common';
 import { CONCURRENT_ACTION_MESSAGE } from './single-active-combat';
 
-/** Verdadeiro quando o erro é uma falha de serialização do Postgres/Prisma. */
+/**
+ * Escrita concorrente detectada pela guarda do débito condicional de
+ * energia (`updateMany` com `energyUpdatedAt` da leitura): a linha do
+ * personagem mudou entre a leitura e o débito porque outra ação
+ * confirmou primeiro. Não é falta de energia — na leitura havia saldo —
+ * e a transação não confirmou nada, então o tratamento é o mesmo da
+ * falha de serialização: tentar de novo (a nova tentativa vê a batalha
+ * já aberta ou a energia atualizada) e, se a disputa persistir, 409.
+ * Sem isso, o perdedor da corrida recebia 400 de "energia insuficiente"
+ * com energia sobrando (falha intermitente do CI em 20/12/2026).
+ */
+export class ConcurrentWriteError extends Error {
+  readonly code = 'SF_CONCURRENT_WRITE';
+
+  constructor() {
+    super('Escrita concorrente na linha do personagem.');
+    this.name = 'ConcurrentWriteError';
+  }
+}
+
+/**
+ * Verdadeiro quando o erro é uma falha de serialização do Postgres/Prisma
+ * ou uma escrita concorrente equivalente: P2034, os SQLSTATEs crus 40001
+ * (serialização) e 40P01 (deadlock detectado — o Postgres aborta uma das
+ * transações, que pode tentar de novo) e o ConcurrentWriteError acima.
+ */
 export function isSerializationFailure(error: unknown): boolean {
   const code =
     typeof error === 'object' && error !== null
       ? (error as { code?: unknown }).code
       : undefined;
-  return code === 'P2034' || code === '40001';
+  return (
+    code === 'P2034' ||
+    code === '40001' ||
+    code === '40P01' ||
+    code === 'SF_CONCURRENT_WRITE'
+  );
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -39,3 +69,4 @@ export async function withSerializableRetry<T>(
   // Inalcançável: o laço sempre retorna ou lança.
   throw new Error('withSerializableRetry: nenhuma tentativa executada');
 }
+
