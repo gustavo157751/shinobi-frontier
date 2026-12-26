@@ -54,9 +54,9 @@ disabled = true
 text = "Missões (em breve)"
 
 [node name="Combat" type="Button" parent="Center/Panel/Systems"]
+unique_name_in_owner = true
 layout_mode = 2
-disabled = true
-text = "Combate (em breve)"
+text = "Combate"
 
 [node name="Team" type="Button" parent="Center/Panel/Systems"]
 layout_mode = 2
@@ -98,3 +98,4 @@ horizontal_alignment = 1
 
 [node name="HeartbeatTimer" type="Timer" parent="."]
 unique_name_in_owner = true
+
