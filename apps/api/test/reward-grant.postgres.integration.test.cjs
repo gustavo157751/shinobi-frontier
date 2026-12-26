@@ -88,6 +88,11 @@ test('two concurrent finishing strikes grant the mission reward exactly once', {
     where: { userId: registration.user.id },
   });
 
+  // Sem crítico (M23): a agilidade do WIND_DANCER daria chance de crítico
+  // e o dano ×1,5 mataria o inimigo antes do golpe final planejado,
+  // deixando o teste intermitente. Agilidade 0 = chance 0, dano fixo.
+  await prisma.character.update({ where: { id: characterId }, data: { agility: 0 } });
+
   const accept = await fetch(`${baseUrl}/missions/accept`, {
     method: 'POST',
     headers: json,
@@ -167,6 +172,9 @@ test('two concurrent finishing strikes grant the training reward exactly once', 
     where: { userId: registration.user.id },
   });
 
+  // Sem crítico (M23), pelo mesmo motivo do teste de missão acima.
+  await prisma.character.update({ where: { id: characterId }, data: { agility: 0 } });
+
   const start = await fetch(`${baseUrl}/combat/start`, {
     method: 'POST',
     headers: json,
@@ -200,3 +208,4 @@ test('two concurrent finishing strikes grant the training reward exactly once', 
   assert.equal(character.gold, 33, 'o ouro do treino só pode ser creditado uma vez');
   assert.equal(character.experience, 90, 'a experiência do treino só pode ser creditada uma vez');
 });
+
