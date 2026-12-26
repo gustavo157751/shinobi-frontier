@@ -1,9 +1,12 @@
 extends Control
-## Tela pós-login da Fase 0: mostra o personagem da conta (nome, caminho,
-## nível, energia, ouro e atributos) a partir de ApiClient.character,
-## com atualização via GET /auth/me e logout de verdade.
+## Hub do jogo (Fase 1): personagem da conta, contagem de shinobi
+## online via presença HTTP (polling) e os botões dos sistemas que
+## chegam nas próximas fases (missões, combate, time, inventário,
+## forja, talentos), desabilitados até lá.
 ##
-## Nas próximas fases esta tela vira o hub (presença, missões, combate).
+## Presença: join ao abrir o hub, heartbeat a cada 15s (TTL do
+## servidor é 60s) renovando e lendo o contador, leave no logout.
+## Se o jogo fechar sem leave, a presença expira sozinha pelo TTL.
 
 const PATH_LABELS := {
 	"SHADOW_BLADE": "Lâmina das Sombras",
@@ -12,17 +15,21 @@ const PATH_LABELS := {
 	"WATER_CLAW": "Garra das Águas",
 	"STONE_FIST": "Punho de Pedra",
 }
+const HEARTBEAT_SECONDS := 15.0
 
 @onready var _title: Label = %Title
+@onready var _online: Label = %Online
 @onready var _details: Label = %Details
 @onready var _message: Label = %Message
 @onready var _refresh: Button = %Refresh
 @onready var _logout: Button = %Logout
+@onready var _heartbeat_timer: Timer = %HeartbeatTimer
 
 
 func _ready() -> void:
 	_refresh.pressed.connect(_on_refresh_pressed)
 	_logout.pressed.connect(_on_logout_pressed)
+	_heartbeat_timer.timeout.connect(_on_heartbeat_timeout)
 	if ApiClient.character.is_empty():
 		# Chegou aqui sem personagem (sessão expirada entre cenas):
 		# tenta restaurar uma vez e, se não der, volta ao login.
@@ -31,6 +38,8 @@ func _ready() -> void:
 			get_tree().change_scene_to_file("res://scenes/login.tscn")
 			return
 	_render()
+	await _join_presence()
+	_heartbeat_timer.start(HEARTBEAT_SECONDS)
 
 
 func _render() -> void:
@@ -50,6 +59,32 @@ func _render() -> void:
 	])
 
 
+func _render_online(snapshot: Dictionary) -> void:
+	var online := int(snapshot.get("online", 0))
+	_online.text = "Shinobi online: %d" % online
+
+
+func _join_presence() -> void:
+	var result := await ApiClient.presence_join()
+	if result.ok:
+		_render_online(result.data)
+	elif result.status == 401:
+		get_tree().change_scene_to_file("res://scenes/login.tscn")
+	else:
+		_online.text = "Shinobi online: —"
+
+
+func _on_heartbeat_timeout() -> void:
+	var result := await ApiClient.presence_heartbeat()
+	if result.ok:
+		_render_online(result.data)
+	elif result.status == 401:
+		_heartbeat_timer.stop()
+		get_tree().change_scene_to_file("res://scenes/login.tscn")
+	# Falha de rede transitória: mantém o último contador e tenta
+	# de novo no próximo heartbeat; o TTL de 60s tolera a falha.
+
+
 func _on_refresh_pressed() -> void:
 	_refresh.disabled = true
 	_message.text = "Atualizando..."
@@ -66,5 +101,7 @@ func _on_refresh_pressed() -> void:
 
 func _on_logout_pressed() -> void:
 	_logout.disabled = true
+	_heartbeat_timer.stop()
+	await ApiClient.presence_leave()
 	await ApiClient.logout()
 	get_tree().change_scene_to_file("res://scenes/login.tscn")
