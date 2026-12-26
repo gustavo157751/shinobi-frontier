@@ -31,11 +31,52 @@ theme_override_font_sizes/font_size = 32
 text = "Personagem"
 horizontal_alignment = 1
 
+[node name="Online" type="Label" parent="Center/Panel"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(360, 0)
+layout_mode = 2
+text = "Shinobi online: —"
+horizontal_alignment = 1
+
 [node name="Details" type="Label" parent="Center/Panel"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(360, 0)
 layout_mode = 2
 text = "Carregando..."
+
+[node name="Systems" type="GridContainer" parent="Center/Panel"]
+layout_mode = 2
+columns = 2
+
+[node name="Missions" type="Button" parent="Center/Panel/Systems"]
+layout_mode = 2
+disabled = true
+text = "Missões (em breve)"
+
+[node name="Combat" type="Button" parent="Center/Panel/Systems"]
+layout_mode = 2
+disabled = true
+text = "Combate (em breve)"
+
+[node name="Team" type="Button" parent="Center/Panel/Systems"]
+layout_mode = 2
+disabled = true
+text = "Time (em breve)"
+
+[node name="Inventory" type="Button" parent="Center/Panel/Systems"]
+layout_mode = 2
+disabled = true
+text = "Inventário (em breve)"
+
+[node name="Forge" type="Button" parent="Center/Panel/Systems"]
+layout_mode = 2
+disabled = true
+text = "Forja (em breve)"
+
+[node name="Talents" type="Button" parent="Center/Panel/Systems"]
+layout_mode = 2
+disabled = true
+text = "Talentos (em breve)"
 
 [node name="Refresh" type="Button" parent="Center/Panel"]
 unique_name_in_owner = true
@@ -53,3 +94,7 @@ custom_minimum_size = Vector2(360, 0)
 layout_mode = 2
 autowrap_mode = 2
 horizontal_alignment = 1
+
+
+[node name="HeartbeatTimer" type="Timer" parent="."]
+unique_name_in_owner = true

@@ -91,6 +91,52 @@ func logout() -> Dictionary:
 	return result
 
 
+## Identificador desta abertura do hub para a presença via HTTP.
+## Gerado uma vez por execução do jogo; o servidor prefixa com "http:"
+## para não colidir com os ids de socket do cliente web.
+var presence_connection_id: String = ""
+
+
+func _ensure_presence_id() -> String:
+	if presence_connection_id.is_empty():
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		presence_connection_id = "godot-%d-%d" % [
+			Time.get_unix_time_from_system(), rng.randi_range(100000, 999999)
+		]
+	return presence_connection_id
+
+
+## POST /world/presence/join — entra na contagem de online do hub.
+func presence_join() -> Dictionary:
+	return await _request(
+		HTTPClient.METHOD_POST, "/world/presence/join",
+		{"connectionId": _ensure_presence_id()}
+	)
+
+
+## POST /world/presence/heartbeat — renova o TTL (60s) e devolve o
+## snapshot {online, store, updatedAt}. Chamar a cada ~15s no hub.
+func presence_heartbeat() -> Dictionary:
+	return await _request(
+		HTTPClient.METHOD_POST, "/world/presence/heartbeat",
+		{"connectionId": _ensure_presence_id()}
+	)
+
+
+## POST /world/presence/leave — sai da contagem (logout/fechar o hub).
+## Sem leave, a presença expira sozinha pelo TTL.
+func presence_leave() -> Dictionary:
+	if presence_connection_id.is_empty():
+		return {"ok": true, "status": 0, "data": {}, "message": ""}
+	var result := await _request(
+		HTTPClient.METHOD_POST, "/world/presence/leave",
+		{"connectionId": presence_connection_id}
+	)
+	presence_connection_id = ""
+	return result
+
+
 ## Faz uma chamada JSON à API.
 ## Retorna {ok: bool, status: int, data: Dictionary, message: String}.
 ## `status` 0 significa que a API nem respondeu (servidor fora do ar,
@@ -198,3 +244,4 @@ func _clear_session() -> void:
 	session_cookie = ""
 	if FileAccess.file_exists(SESSION_FILE):
 		DirAccess.remove_absolute(SESSION_FILE)
+
