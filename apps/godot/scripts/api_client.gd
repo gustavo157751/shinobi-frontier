@@ -137,6 +137,40 @@ func presence_leave() -> Dictionary:
 	return result
 
 
+## GET /combat/current — batalha ativa da conta, ou battle null.
+func combat_current() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/combat/current")
+
+
+## POST /combat/start — inicia treino (10 de energia). Se já houver
+## batalha ativa, devolve a existente sem cobrar de novo.
+func combat_start() -> Dictionary:
+	var result := await _request(HTTPClient.METHOD_POST, "/combat/start")
+	if result.ok and result.data.has("character"):
+		character = result.data.get("character", character)
+	return result
+
+
+## POST /combat/action — action: "strike" | "technique" | "guard".
+## A resposta traz battle, character e reward (null até encerrar).
+func combat_action(action: String) -> Dictionary:
+	var result := await _request(
+		HTTPClient.METHOD_POST, "/combat/action", {"action": action}
+	)
+	if result.ok and result.data.has("character"):
+		character = result.data.get("character", character)
+	return result
+
+
+## POST /combat/forfeit — desiste do confronto (DEFEAT, sem recompensa;
+## missão volta ao quadro).
+func combat_forfeit() -> Dictionary:
+	var result := await _request(HTTPClient.METHOD_POST, "/combat/forfeit")
+	if result.ok and result.data.has("character"):
+		character = result.data.get("character", character)
+	return result
+
+
 ## Faz uma chamada JSON à API.
 ## Retorna {ok: bool, status: int, data: Dictionary, message: String}.
 ## `status` 0 significa que a API nem respondeu (servidor fora do ar,
@@ -244,4 +278,5 @@ func _clear_session() -> void:
 	session_cookie = ""
 	if FileAccess.file_exists(SESSION_FILE):
 		DirAccess.remove_absolute(SESSION_FILE)
+
 
