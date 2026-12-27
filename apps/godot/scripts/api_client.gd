@@ -171,6 +171,24 @@ func combat_forfeit() -> Dictionary:
 	return result
 
 
+## GET /missions — nível, energia, missão ativa e lista de missões
+## com estado (AVAILABLE/ACTIVE/COMPLETED), bloqueio e recompensas.
+func missions_overview() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/missions")
+
+
+## POST /missions/accept — aceita a missão (debita energia uma vez)
+## e cria a batalha; a tela de combate retoma via /combat/current.
+func missions_accept(mission_code: String) -> Dictionary:
+	var result := await _request(
+		HTTPClient.METHOD_POST, "/missions/accept",
+		{"missionCode": mission_code}
+	)
+	if result.ok and result.data.has("character"):
+		character = result.data.get("character", character)
+	return result
+
+
 ## Faz uma chamada JSON à API.
 ## Retorna {ok: bool, status: int, data: Dictionary, message: String}.
 ## `status` 0 significa que a API nem respondeu (servidor fora do ar,
@@ -278,5 +296,6 @@ func _clear_session() -> void:
 	session_cookie = ""
 	if FileAccess.file_exists(SESSION_FILE):
 		DirAccess.remove_absolute(SESSION_FILE)
+
 
 
