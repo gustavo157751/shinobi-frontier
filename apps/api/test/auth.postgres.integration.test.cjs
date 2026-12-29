@@ -286,7 +286,9 @@ test('roster recruitment, formation and team bonus frozen into combat', {
   const { PrismaService } = require('../dist/prisma/prisma.service');
   const prisma = app.get(PrismaService);
   // O catálogo original exige ryō; a conta de teste começa sem saldo.
-  await prisma.character.update({ where: { name: characterName }, data: { gold: 1000 } });
+  // Agilidade zerada: o teste assume dano fixo do golpe, e o crítico do
+  // M23 (agilidade × 0,3%, dano ×1,5) quebraria a asserção de HP abaixo.
+  await prisma.character.update({ where: { name: characterName }, data: { gold: 1000, agility: 0 } });
 
   const empty = await fetch(`${baseUrl}/roster`, { headers: { Origin: origin, Cookie: cookie } });
   assert.equal(empty.status, 200);
