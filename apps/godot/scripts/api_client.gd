@@ -239,6 +239,23 @@ func crafting_craft(recipe_code: String) -> Dictionary:
 	return result
 
 
+## GET /talents — caminho, nível, pontos e talentos por degrau com
+## estado (aprendido, disponível, bloqueado) calculado no servidor.
+func talents_overview() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/talents")
+
+
+## POST /talents/learn — aprende o talento gastando o ponto; a
+## resposta traz o talento e o personagem atualizado.
+func talents_learn(talent_code: String) -> Dictionary:
+	var result := await _request(
+		HTTPClient.METHOD_POST, "/talents/learn", {"talentCode": talent_code}
+	)
+	if result.ok and result.data.has("character"):
+		character = result.data.get("character", character)
+	return result
+
+
 ## Faz uma chamada JSON à API.
 ## Retorna {ok: bool, status: int, data: Dictionary, message: String}.
 ## `status` 0 significa que a API nem respondeu (servidor fora do ar,
