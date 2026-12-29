@@ -49,9 +49,9 @@ layout_mode = 2
 columns = 2
 
 [node name="Missions" type="Button" parent="Center/Panel/Systems"]
+unique_name_in_owner = true
 layout_mode = 2
-disabled = true
-text = "Missões (em breve)"
+text = "Missões"
 
 [node name="Combat" type="Button" parent="Center/Panel/Systems"]
 unique_name_in_owner = true
@@ -98,4 +98,5 @@ horizontal_alignment = 1
 
 [node name="HeartbeatTimer" type="Timer" parent="."]
 unique_name_in_owner = true
+
 
