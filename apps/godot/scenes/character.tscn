@@ -59,9 +59,9 @@ layout_mode = 2
 text = "Combate"
 
 [node name="Team" type="Button" parent="Center/Panel/Systems"]
+unique_name_in_owner = true
 layout_mode = 2
-disabled = true
-text = "Time (em breve)"
+text = "Equipe"
 
 [node name="Inventory" type="Button" parent="Center/Panel/Systems"]
 layout_mode = 2
