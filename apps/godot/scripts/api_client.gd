@@ -189,6 +189,22 @@ func missions_accept(mission_code: String) -> Dictionary:
 	return result
 
 
+## GET /roster — ryō, poder, bônus, slots da formação e roster
+## recrutado. O catálogo recrutável vem junto, mas a tela de equipe
+## ainda não recruta (PR próprio).
+func roster_overview() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/roster")
+
+
+## PUT /roster/formation — salva os slots posicionados
+## ([{position, ninjaCode}]); devolve o overview atualizado, com o
+## bônus recalculado pelo servidor.
+func roster_set_formation(slots: Array) -> Dictionary:
+	return await _request(
+		HTTPClient.METHOD_PUT, "/roster/formation", {"slots": slots}
+	)
+
+
 ## Faz uma chamada JSON à API.
 ## Retorna {ok: bool, status: int, data: Dictionary, message: String}.
 ## `status` 0 significa que a API nem respondeu (servidor fora do ar,

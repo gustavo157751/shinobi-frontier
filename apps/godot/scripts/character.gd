@@ -1,7 +1,7 @@
 extends Control
 ## Hub do jogo (Fase 1): personagem da conta, contagem de shinobi
 ## online via presença HTTP (polling) e os botões dos sistemas que
-## chegam nas próximas fases (missões, combate, time, inventário,
+## chegam nas próximas fases (missões, combate, equipe, inventário,
 ## forja, talentos), desabilitados até lá.
 ##
 ## Presença: join ao abrir o hub, heartbeat a cada 15s (TTL do
@@ -26,6 +26,7 @@ const HEARTBEAT_SECONDS := 15.0
 @onready var _heartbeat_timer: Timer = %HeartbeatTimer
 @onready var _combat: Button = %Combat
 @onready var _missions: Button = %Missions
+@onready var _team: Button = %Team
 
 
 func _ready() -> void:
@@ -34,6 +35,7 @@ func _ready() -> void:
 	_heartbeat_timer.timeout.connect(_on_heartbeat_timeout)
 	_combat.pressed.connect(_on_combat_pressed)
 	_missions.pressed.connect(_on_missions_pressed)
+	_team.pressed.connect(_on_team_pressed)
 	if ApiClient.character.is_empty():
 		# Chegou aqui sem personagem (sessão expirada entre cenas):
 		# tenta restaurar uma vez e, se não der, volta ao login.
@@ -123,3 +125,9 @@ func _on_missions_pressed() -> void:
 	_heartbeat_timer.stop()
 	await ApiClient.presence_leave()
 	get_tree().change_scene_to_file("res://scenes/missions.tscn")
+
+
+func _on_team_pressed() -> void:
+	_heartbeat_timer.stop()
+	await ApiClient.presence_leave()
+	get_tree().change_scene_to_file("res://scenes/team.tscn")
