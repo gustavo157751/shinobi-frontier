@@ -27,6 +27,7 @@ const HEARTBEAT_SECONDS := 15.0
 @onready var _combat: Button = %Combat
 @onready var _missions: Button = %Missions
 @onready var _team: Button = %Team
+@onready var _inventory: Button = %Inventory
 
 
 func _ready() -> void:
@@ -36,6 +37,7 @@ func _ready() -> void:
 	_combat.pressed.connect(_on_combat_pressed)
 	_missions.pressed.connect(_on_missions_pressed)
 	_team.pressed.connect(_on_team_pressed)
+	_inventory.pressed.connect(_on_inventory_pressed)
 	if ApiClient.character.is_empty():
 		# Chegou aqui sem personagem (sessão expirada entre cenas):
 		# tenta restaurar uma vez e, se não der, volta ao login.
@@ -131,3 +133,9 @@ func _on_team_pressed() -> void:
 	_heartbeat_timer.stop()
 	await ApiClient.presence_leave()
 	get_tree().change_scene_to_file("res://scenes/team.tscn")
+
+
+func _on_inventory_pressed() -> void:
+	_heartbeat_timer.stop()
+	await ApiClient.presence_leave()
+	get_tree().change_scene_to_file("res://scenes/inventory.tscn")

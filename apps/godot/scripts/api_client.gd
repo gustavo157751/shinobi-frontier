@@ -205,6 +205,23 @@ func roster_set_formation(slots: Array) -> Dictionary:
 	)
 
 
+## GET /inventory — energia atual/máxima e itens possuídos com
+## quantidade, raridade, descrição e efeito (consumíveis).
+func inventory_overview() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/inventory")
+
+
+## POST /inventory/use — consome um consumível e restaura energia;
+## a resposta traz item, energia restaurada e o personagem atualizado.
+func inventory_use(item_code: String) -> Dictionary:
+	var result := await _request(
+		HTTPClient.METHOD_POST, "/inventory/use", {"itemCode": item_code}
+	)
+	if result.ok and result.data.has("character"):
+		character = result.data.get("character", character)
+	return result
+
+
 ## Faz uma chamada JSON à API.
 ## Retorna {ok: bool, status: int, data: Dictionary, message: String}.
 ## `status` 0 significa que a API nem respondeu (servidor fora do ar,
