@@ -222,6 +222,23 @@ func inventory_use(item_code: String) -> Dictionary:
 	return result
 
 
+## GET /crafting — nível, ryō, energia e receitas com insumos
+## possuídos/necessários, custo, bloqueio e disponibilidade.
+func crafting_overview() -> Dictionary:
+	return await _request(HTTPClient.METHOD_GET, "/crafting")
+
+
+## POST /crafting/craft — forja a receita consumindo insumos e ryō;
+## a resposta traz receita, resultado e o personagem atualizado.
+func crafting_craft(recipe_code: String) -> Dictionary:
+	var result := await _request(
+		HTTPClient.METHOD_POST, "/crafting/craft", {"recipeCode": recipe_code}
+	)
+	if result.ok and result.data.has("character"):
+		character = result.data.get("character", character)
+	return result
+
+
 ## Faz uma chamada JSON à API.
 ## Retorna {ok: bool, status: int, data: Dictionary, message: String}.
 ## `status` 0 significa que a API nem respondeu (servidor fora do ar,
