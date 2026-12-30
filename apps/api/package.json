@@ -36,7 +36,7 @@
     "@nestjs/cli": "^12.1.0",
     "@types/bcrypt": "^6.0.0",
     "@types/node": "^26.6.12",
-    "prisma": "^7.10.1",
+    "prisma": "^8.0.1",
     "socket.io-client": "^4.8.1",
     "typescript": "^7.1.2"
   }
