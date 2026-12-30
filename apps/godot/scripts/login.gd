@@ -7,8 +7,9 @@ extends Control
 ## do link. No export web, os links de e-mail (/verify-email e
 ## /reset-password, com ?token=) são consumidos aqui no boot: o token
 ## sai da URL na hora e a confirmação/redefinição vai para a API. Se
-## já houver cookie de sessão salvo, tenta restaurar com GET /auth/me
-## e pula direto para a tela do personagem.
+## já houver sessão (cookie salvo no editor/nativo, cookie jar do
+## navegador no export web), tenta restaurar com GET /auth/me e pula
+## direto para a tela do personagem.
 
 const PATHS: Array = [
 	["SHADOW_BLADE", "Lâmina das Sombras"],
@@ -47,7 +48,7 @@ func _ready() -> void:
 
 	if await _consume_email_link():
 		return
-	if ApiClient.has_session():
+	if ApiClient.has_session() or ApiClient.is_web():
 		_set_busy(true, "Restaurando sessão...")
 		var result := await ApiClient.me()
 		if result.ok and not ApiClient.character.is_empty():

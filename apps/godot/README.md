@@ -17,8 +17,8 @@ mora aqui.
   sistemas: combate, missões, equipe/formação com recrutamento,
   inventário, forja e talentos, todos contra a API autoritativa.
 
-Restam para aposentar o React: servir o export web de ponta a ponta
-(incluindo o fallback abaixo) e a limpeza do `apps/web`.
+Restam para aposentar o React: validar o export web de ponta a ponta
+(abaixo) e a limpeza do `apps/web`.
 
 ## Como rodar
 
@@ -45,12 +45,34 @@ navegador não há cookie jar automático, então o `ApiClient` captura o
 reenvia nas chamadas seguintes. A sessão dura 2 horas; o logout revoga o
 token no servidor e apaga o arquivo local.
 
+## Export web local (validação de ponta a ponta)
+
+1. Suba Postgres/Redis (`docker compose up -d`) e a API na porta 3000.
+2. Na Godot 4.7, exporte o preset **Web** (Project > Export) para
+   `apps/godot/export/web/index.html` — a pasta `export/` é ignorada
+   pelo git.
+3. Sirva o export na mesma origem da API:
+
+   ```sh
+   python3 apps/godot/tools/serve_web.py
+   ```
+
+   Isso sobe http://localhost:5173 com os arquivos do export, fallback
+   SPA para os links de e-mail e proxy de `/api` para a API. A porta
+   5173 casa com o `WEB_ORIGIN` padrão de dev, então os links de
+   confirmação e redefinição apontam para o jogo sem mudar env.
+4. Abra http://localhost:5173, registre uma conta nova, clique no link
+   de confirmação, entre e jogue; depois peça a redefinição de senha,
+   clique no link, troque a senha e entre com a nova. Recarregar a
+   página deve restaurar a sessão pelo cookie do navegador.
+
 ## Limitações conhecidas
 
-- **Export web e autenticação**: no navegador, quem define o `Origin` e
-  guarda o cookie é o próprio navegador. Para o jogo web funcionar, o
-  `WEB_ORIGIN` da API precisa ser a origem onde o export estiver hospedado
-  (e o cookie precisa atravessar as chamadas do `HTTPRequest`).
+- **Export web é mesma-origem**: no navegador, `Origin` e `Cookie` são
+  headers proibidos — quem define os dois é o próprio navegador. O jogo
+  web é servido na mesma origem da API, com proxy reverso de `/api`, e
+  o `ApiClient` deriva a base de `window.location.origin`. O
+  `WEB_ORIGIN` da API precisa ser essa origem.
 - **Links de e-mail no export web**: a hospedagem precisa responder
   `/verify-email` e `/reset-password` com o `index.html` do export
   (fallback SPA); sem isso, o clique no link dá 404 antes de o Godot
