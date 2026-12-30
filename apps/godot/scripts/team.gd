@@ -4,8 +4,8 @@ extends Control
 ## esquadrão, tudo do GET /roster. Trocar um slot só muda a seleção
 ## local; salvar (PUT /roster/formation) devolve o overview com o
 ## bônus recalculado pelo servidor, que é a autoridade — o cliente
-## não recalcula regra de jogo. Recrutamento fica para um PR
-## próprio.
+## não recalcula regra de jogo. O catálogo abaixo recruta via
+## POST /roster/recruit, também com custo e bloqueios do servidor.
 
 const ROLE_LABELS := {
 	"VANGUARD": "Vanguarda",
@@ -18,12 +18,14 @@ var _overview: Dictionary = {}
 ## position (int) -> ninjaCode (String), seleção ainda não salva.
 var _assignments: Dictionary = {}
 var _busy := false
+var _busy_code := ""
 
 @onready var _header: Label = %Header
 @onready var _bonus: Label = %Bonus
 @onready var _slots: GridContainer = %Slots
 @onready var _save: Button = %Save
 @onready var _roster: VBoxContainer = %Roster
+@onready var _catalog: VBoxContainer = %Catalog
 @onready var _message: Label = %Message
 @onready var _back: Button = %Back
 
@@ -76,6 +78,7 @@ func _render(overview: Dictionary) -> void:
 	_save.disabled = _busy
 	_render_slots()
 	_render_roster()
+	_render_catalog()
 
 
 func _clear(container: Container) -> void:
@@ -152,8 +155,8 @@ func _render_roster() -> void:
 		var empty := Label.new()
 		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		empty.text = (
-			"Nenhum ninja recrutado ainda. O recrutamento entra em um "
-			+ "PR próprio; por enquanto, recrute pelo cliente web."
+			"Nenhum ninja recrutado ainda. Recrute pelo catálogo "
+			+ "abaixo para montar sua formação."
 		)
 		_roster.add_child(empty)
 		return
@@ -191,6 +194,103 @@ func _roster_row(ninja: Dictionary) -> VBoxContainer:
 	row.add_child(detail)
 	row.add_child(HSeparator.new())
 	return row
+
+
+func _render_catalog() -> void:
+	_clear(_catalog)
+	var catalog: Array = _overview.get("catalog", [])
+	if catalog.is_empty():
+		var empty := Label.new()
+		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		empty.text = "Todos os ninjas do catálogo já fazem parte da sua equipe."
+		_catalog.add_child(empty)
+		return
+	for ninja in catalog:
+		if ninja is Dictionary:
+			_catalog.add_child(_catalog_row(ninja))
+
+
+func _catalog_row(ninja: Dictionary) -> VBoxContainer:
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+
+	var code := str(ninja.get("code", ""))
+	var title := Label.new()
+	title.text = str(ninja.get("name", ""))
+	title.add_theme_font_size_override("font_size", 18)
+	row.add_child(title)
+
+	var detail := Label.new()
+	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	detail.text = "%s  •  Raridade %d  •  %d ryō  •  Nível %d\n%s" % [
+		_role_label(str(ninja.get("role", ""))),
+		int(ninja.get("rarity", 0)),
+		int(ninja.get("recruitCost", 0)),
+		int(ninja.get("requiredLevel", 0)),
+		str(ninja.get("description", "")),
+	]
+	row.add_child(detail)
+
+	var button := Button.new()
+	if _busy_code == code:
+		button.text = "Recrutando..."
+		button.disabled = true
+	elif _busy:
+		button.text = "Recrutar"
+		button.disabled = true
+	elif bool(ninja.get("locked", false)):
+		button.text = "Requer nível %d" % int(ninja.get("requiredLevel", 0))
+		button.disabled = true
+	elif not bool(ninja.get("affordable", false)):
+		button.text = "Sem ryō (%d)" % int(ninja.get("recruitCost", 0))
+		button.disabled = true
+	else:
+		button.text = "Recrutar · %d ryō" % int(ninja.get("recruitCost", 0))
+		button.pressed.connect(_on_recruit_pressed.bind(code))
+	row.add_child(button)
+
+	row.add_child(HSeparator.new())
+	return row
+
+
+func _on_recruit_pressed(ninja_code: String) -> void:
+	if _busy:
+		return
+	_busy = true
+	_busy_code = ninja_code
+	_save.disabled = true
+	_message.text = "Recrutando..."
+	_render_slots()
+	_render_catalog()
+	# Seleção de formação ainda não salva não se perde no reload.
+	var unsaved := _assignments.duplicate()
+	var result := await ApiClient.roster_recruit(ninja_code)
+	_busy = false
+	_busy_code = ""
+	if result.ok:
+		var ninja: Dictionary = result.data.get("ninja", {})
+		var message := "%s entrou para a sua equipe." % str(ninja.get("name", "Ninja"))
+		await _load(message)
+		_restore_assignments(unsaved)
+	elif result.status == 401:
+		get_tree().change_scene_to_file("res://scenes/login.tscn")
+	else:
+		# Erro do servidor na tela e lista recarregada do overview,
+		# sem perder a mensagem de erro nem a seleção não salva.
+		await _load(result.message)
+		_restore_assignments(unsaved)
+
+
+func _restore_assignments(unsaved: Dictionary) -> void:
+	if _overview.is_empty() or unsaved.is_empty():
+		return
+	var restored: Dictionary = {}
+	for position in unsaved:
+		if not _ninja_by_code(str(unsaved[position])).is_empty():
+			restored[position] = unsaved[position]
+	if restored != _assignments:
+		_assignments = restored
+		_render_slots()
 
 
 func _ninja_by_code(code: String) -> Dictionary:
