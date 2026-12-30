@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "start:dev": "npm run prisma:generate && npm run prisma:migrate:deploy && nest start --watch",
+    "start:dev": "npm run prisma:generate && npm run prisma:migrate:deploy && node scripts/dev.cjs",
     "start:prod": "node dist/main.js",
     "build": "tsc -p tsconfig.build.json",
     "prebuild": "npm run prisma:generate",
