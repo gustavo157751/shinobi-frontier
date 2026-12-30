@@ -73,6 +73,32 @@ func resend_verification(email: String) -> Dictionary:
 	)
 
 
+## POST /auth/verify — confirma o e-mail com o token do link
+## (24 h, uso único). Não cria sessão: depois é preciso entrar.
+func verify_email(token: String) -> Dictionary:
+	return await _request(
+		HTTPClient.METHOD_POST, "/auth/verify", {"token": token}
+	)
+
+
+## POST /auth/password/reset/request — pede o link de redefinição.
+## Responde sucesso sempre, mesmo sem conta, para não vazar cadastro.
+func request_password_reset(email: String) -> Dictionary:
+	return await _request(
+		HTTPClient.METHOD_POST, "/auth/password/reset/request",
+		{"email": email}
+	)
+
+
+## POST /auth/password/reset/confirm — troca a senha com o token do
+## link (1 h, uso único) e invalida todas as sessões da conta.
+func confirm_password_reset(token: String, new_password: String) -> Dictionary:
+	return await _request(
+		HTTPClient.METHOD_POST, "/auth/password/reset/confirm",
+		{"token": token, "newPassword": new_password}
+	)
+
+
 ## GET /auth/me — restaura/atualiza a sessão. 401 = sem sessão válida.
 func me() -> Dictionary:
 	var result := await _request(HTTPClient.METHOD_GET, "/auth/me")

@@ -47,6 +47,14 @@ layout_mode = 2
 placeholder_text = "Senha"
 secret = true
 
+[node name="ConfirmPassword" type="LineEdit" parent="Center/Form"]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(360, 0)
+layout_mode = 2
+placeholder_text = "Confirmar nova senha"
+secret = true
+
 [node name="RegisterFields" type="VBoxContainer" parent="Center/Form"]
 unique_name_in_owner = true
 visible = false
@@ -73,6 +81,11 @@ text = "Entrar"
 unique_name_in_owner = true
 layout_mode = 2
 text = "Não tenho conta — registrar"
+
+[node name="Forgot" type="Button" parent="Center/Form"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Esqueci minha senha"
 
 [node name="Resend" type="Button" parent="Center/Form"]
 unique_name_in_owner = true

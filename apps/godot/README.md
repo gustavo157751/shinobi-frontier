@@ -5,19 +5,20 @@ gradualmente o cliente React de `apps/web`. O servidor continua sendo a API
 NestJS de `apps/api` — este cliente só consome a API, nenhuma regra de jogo
 mora aqui.
 
-## Estado: Fase 0 (fundação + login)
+## Estado: Fase 4 (paridade)
 
 - `scripts/api_client.gd` — autoload `ApiClient`: chamadas JSON à API,
   captura/reenvio do cookie de sessão e persistência local da sessão.
-- `scenes/login.tscn` — login e registro contra a API real, incluindo o
-  fluxo de confirmação de e-mail (registro não cria sessão; login sem
-  e-mail confirmado responde 403 e oferece reenvio do link).
-- `scenes/character.tscn` — tela pós-login com os dados do personagem,
-  atualização via `GET /auth/me` e logout.
+- `scenes/login.tscn` — login e registro contra a API real, incluindo
+  confirmação de e-mail, reenvio do link e redefinição de senha. No
+  export web, os links de e-mail (`/verify-email?token=...` e
+  `/reset-password?token=...`) são consumidos na tela de login no boot.
+- `scenes/character.tscn` — hub com personagem, presença online e os
+  sistemas: combate, missões, equipe/formação com recrutamento,
+  inventário, forja e talentos, todos contra a API autoritativa.
 
-Próximas fases: hub + presença (gateway WebSocket puro na API), combate,
-sistemas (missões, time, inventário, forja, talentos) e paridade para
-aposentar o React.
+Restam para aposentar o React: servir o export web de ponta a ponta
+(incluindo o fallback abaixo) e a limpeza do `apps/web`.
 
 ## Como rodar
 
@@ -49,8 +50,11 @@ token no servidor e apaga o arquivo local.
 - **Export web e autenticação**: no navegador, quem define o `Origin` e
   guarda o cookie é o próprio navegador. Para o jogo web funcionar, o
   `WEB_ORIGIN` da API precisa ser a origem onde o export estiver hospedado
-  (e o cookie precisa atravessar as chamadas do `HTTPRequest`). Isso é
-  trabalho da fase de paridade; a Fase 0 valida no editor/desktop.
+  (e o cookie precisa atravessar as chamadas do `HTTPRequest`).
+- **Links de e-mail no export web**: a hospedagem precisa responder
+  `/verify-email` e `/reset-password` com o `index.html` do export
+  (fallback SPA); sem isso, o clique no link dá 404 antes de o Godot
+  abrir e consumir o token.
 - **Cliente nativo em produção**: declarar `Origin` manualmente só faz
   sentido em desenvolvimento. Um cliente nativo publicado vai precisar de
   uma decisão na API (lista de origens permitidas ou token Bearer para
