@@ -12,8 +12,11 @@ extends Node
 ##
 ## Toda rota da API exige o header `Origin` igual ao WEB_ORIGIN
 ## configurado nela (TrustedFrontendGuard). No editor/desktop declaramos
-## a origem de `shinobi/frontend_origin`; no export web o navegador
-## define a origem real e ignora o header manual.
+## a origem de `shinobi/frontend_origin`. No export web, `Origin` e
+## `Cookie` são headers proibidos: o navegador usa a origem real da
+## página e o cookie jar dele, então o jogo é servido na mesma origem
+## da API (proxy reverso de /api) e este cliente deriva a base de
+## `window.location.origin`, sem montar esses headers manualmente.
 
 const SESSION_FILE := "user://session.cfg"
 const SESSION_COOKIE_NAMES: Array[String] = ["__Host-sf_session", "sf_session"]
@@ -32,7 +35,17 @@ var character: Dictionary = {}
 
 
 func _ready() -> void:
-	_load_session()
+	if is_web():
+		var origin := str(JavaScriptBridge.eval("window.location.origin"))
+		if not origin.is_empty():
+			api_url = origin + "/api"
+	else:
+		_load_session()
+
+
+## Export web: o navegador cuida de Origin e do cookie de sessão.
+func is_web() -> bool:
+	return OS.has_feature("web")
 
 
 func has_session() -> bool:
@@ -304,10 +317,11 @@ func _request(method: int, path: String, body: Dictionary = {}) -> Dictionary:
 	var headers := PackedStringArray([
 		"Content-Type: application/json",
 		"Accept: application/json",
-		"Origin: " + frontend_origin,
 	])
-	if has_session():
-		headers.append("Cookie: " + session_cookie)
+	if not is_web():
+		headers.append("Origin: " + frontend_origin)
+		if has_session():
+			headers.append("Cookie: " + session_cookie)
 
 	var payload := "" if body.is_empty() else JSON.stringify(body)
 	var err := http.request(api_url + path, headers, method, payload)
@@ -329,7 +343,8 @@ func _request(method: int, path: String, body: Dictionary = {}) -> Dictionary:
 			"Não foi possível alcançar a API em %s. Confira se o servidor está online." % api_url
 		)
 
-	_capture_session_cookie(response_headers)
+	if not is_web():
+		_capture_session_cookie(response_headers)
 
 	var data: Dictionary = {}
 	var text := response_body.get_string_from_utf8()
