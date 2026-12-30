@@ -190,8 +190,7 @@ func missions_accept(mission_code: String) -> Dictionary:
 
 
 ## GET /roster — ryō, poder, bônus, slots da formação e roster
-## recrutado. O catálogo recrutável vem junto, mas a tela de equipe
-## ainda não recruta (PR próprio).
+## recrutado e catálogo recrutável (só quem ainda não é da equipe).
 func roster_overview() -> Dictionary:
 	return await _request(HTTPClient.METHOD_GET, "/roster")
 
@@ -203,6 +202,17 @@ func roster_set_formation(slots: Array) -> Dictionary:
 	return await _request(
 		HTTPClient.METHOD_PUT, "/roster/formation", {"slots": slots}
 	)
+
+
+## POST /roster/recruit — recruta pelo custo em ryō; a resposta
+## traz o personagem atualizado e o ninja recrutado.
+func roster_recruit(ninja_code: String) -> Dictionary:
+	var result := await _request(
+		HTTPClient.METHOD_POST, "/roster/recruit", {"ninjaCode": ninja_code}
+	)
+	if result.ok and result.data.has("character"):
+		character = result.data.get("character", character)
+	return result
 
 
 ## GET /inventory — energia atual/máxima e itens possuídos com
